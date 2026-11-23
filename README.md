@@ -105,18 +105,21 @@ same way. Read-only accounts only reload stored data. Hover (desktop) for the ex
   override, and a short guide to how the ad advice is chosen.
 
 ### Dashboard
-Top row: last week's store profit as the big number, then three tiles that open their page: daily ad
-budget, ads needing work ("4 dari 8") and sales profit for the Kalkulator period. Below: the weekly tasks.
-On a phone: profit, the tiles in a 2 × 2 grid, then the tasks.
-- **Tugas Minggu Ini** (top): last complete week's store profit after ads (change vs the week before per ordinary day: days with payout > 1.8 × the 28-day median are left out and named), this
-  month up to yesterday vs the same days of last month (e.g. "1–4 Okt · 1–4 Sep"; hidden on the 1st), then short numbered steps: (1) **Isi HPP** for products whose missing cost
-  price holds the ad advice, with a price box + Simpan per product (and a button to the HPP tab); (2) **Ubah Periode jadi Tidak Terbatas** for
-  ads ending soon; (3) one step per ad that needs a target/budget change, with the exact old → new
-  value; (4) **Beli lagi barang yang hampir habis** and (5) **Turunkan harga barang yang tidak laku**
-  (active products only, with the new price), each naming up to 3 products with a button to that list on
-  the Stok page. Stock steps disappear by themselves once the sync sees the stock come in or the price
-  drop. All other ads get one line ("jangan diubah"). New trials are limited to one ad at a time.
-  Profit is labelled as an estimate.
+A plain store overview, no task list. Pick **7 hari · 30 hari · Bulan ini** (up to yesterday; compared with
+the same number of days before, or the same dates last month).
+- **Untung bersih** (big number): payout from Shopee − cost price (HPP) − all ad spend, with the change vs the
+  previous period, the average per day and the three lines that make it up. Rows without HPP use the margin of the
+  rows with HPP; returns count their payout balance. Not included: operating costs.
+- **Penjualan · Biaya iklan · Pesanan:** each with % change (ad spend also as % of sales).
+- One note line when needed: estimates (money not released yet), sales without HPP, ad days not synced yet,
+  busy promo days in either period.
+- **Graph:** untung bersih per day (columns, red = loss) and ad spend per day (line); tap a day for its numbers;
+  "Lihat angkanya" table.
+- **Produk paling untung:** top 5 by profit before ads (products with HPP only).
+- A link "N iklan perlu diubah → Analisis Iklan" when an ad needs a change. Ad steps live on Analisis Iklan,
+  stock advice on Stok, the Saran iklan dropdown on Analisis Iklan.
+
+### How ad changes are judged (shown on Analisis Iklan)
 - **Hasil percobaan:** each settings change is judged by **the changed ad's direct product contribution**, seven days
   before vs seven days after (the change day is skipped), on change date +15 after seven full days for
   delayed attribution. Busy store days (payout > 1.8 × the 28-day median, e.g. 9.9 or payday) in either week are
@@ -135,11 +138,11 @@ On a phone: profit, the tiles in a 2 × 2 grid, then the tasks.
   trials. The reason is shown once as a yellow banner (with an "Isi HPP" button), not on every ad. Several edits of one ad on the same day count as one change (first old value → last new value). Mixed target/budget changes with worse results require review. A target increase followed by
   a reversal is not automatically repeated while that pair remains in the 90-day change history.
 - Changes made in Seller Centre are detected automatically by the next sync; nothing to tick.
-- **Saran iklan** (collapsed dropdown under the tasks; suggestions, not tasks). Measured up to today−7
+- **Saran iklan** (collapsed dropdown under the running ads on Analisis Iklan; suggestions, not tasks). Measured up to today−7
   with the product's own margin and break-even ROAS: **Iklankan lagi** = not advertised now, ≥ 150 rb past
   spend, past direct ROAS ≥ 1.2 × break-even with a profit, still ≥ 4 pcs in the last 4 weeks;
   **Coba iklankan** = (almost) never advertised, ≥ 8 pcs in 4 weeks, margin ≥ 20%, returns ≤ 5%.
-- **Ganti iklan** (a numbered step, shown as two lines: *Matikan* the losing ad, *Pasang baru* the
+- **Ganti iklan** (shown on Analisis Iklan as two lines: *Matikan* the losing ad, *Pasang baru* the
   replacement with its settings as small boxes): the currently running campaign with ≥ 10 mature days of spend
   (up to today−8), a direct loss ≥ 100 rb and direct ROAS < 0.6 × break-even is replaced rather than tuned,
   unless the ad's current zone is untung (an ad that lost early and recovered is kept). It shows which ad to turn off and which
@@ -170,10 +173,13 @@ On a phone: profit, the tiles in a 2 × 2 grid, then the tasks.
 - **HPP per kode:** one listing often holds several items (variant names like "9669 Grey", "2190.2 Blue", "0510 Coffee").
   The code is read from the start of the variant name; a product with 2+ codes gets an "Isi HPP per kode" button that
   opens a full-width panel with one card per code (pcs sold, price, stock, HPP box; Enter saves and jumps to the next code).
-  The product's own box is the "HPP umum". A code's HPP beats the HPP umum for its variants; empty = HPP umum;
-  variants without a code ("Hitam") always use the product HPP. Profit per order, stock modal, Beli lagi and the
-  Excel use each variant's HPP; ad analysis uses the HPP weighted by the codes actually sold. The CSV has a `Kode`
-  column (blank = product HPP).
+  **Listings with 2+ codes ("Isi HPP per jenis"):** every type is filled on its own, including variants without a
+  code (named by the variant, e.g. "HITAM"); there is no "Lainnya" and the product HPP is not used. A type left
+  empty counts as "belum ada HPP", and the product stays in "Belum Diisi" until every type still on sale is filled
+  (types with no stock and no sale in 90 days are optional). Yellow Kalkulator rows of such a listing save their
+  own type; on Stok the box becomes "Isi per jenis". Other listings: a code's HPP beats the product HPP ("Lainnya")
+  for its variants. Profit per order, stock modal, Beli lagi and the Excel use each variant's HPP; ad analysis uses
+  the HPP weighted by the types actually sold. The CSV has a `Kode` column (blank = product HPP).
 - Yellow rows = no HPP yet (type it straight into the row, then Simpan or Enter). Running-ad products without HPP are listed
   too, even without sales in the period. Click a column header to sort.
 - **Sync:**
@@ -306,7 +312,8 @@ cross-product sales, missing/zero days, overlapping changes, parallel per-ad cha
 that sessions survive a restart, the public health check, the log and read-only accounts.
 `shopeeApi.test.js` checks the rate-limit retry and the read-only endpoint guard. `ekspor.test.js` checks the Excel export. `stok.test.js` checks the stock sync (variants, paging, re-read
 rules, one failed product, stored variants and prices), the per-product list (days of stock, sold in 30 days),
-the totals, and the Beli lagi / Cuci gudang rules. No Shopee credentials are needed.
+the totals, and the Beli lagi / Cuci gudang rules. `dashboard.test.js` checks the Dashboard periods and totals
+(payout − HPP − ads, rows without HPP, returns, missing ad days). No Shopee credentials are needed.
 The calculator excludes business overhead unless it is already part of HPP/payout deductions.
 
 ## 6. Project structure
@@ -328,7 +335,7 @@ webapp/
   logServer.js      Keeps the last 500 server log lines in SQLite (/api/log, Pengaturan)
   scripts/add-user.js   Create/update login accounts
   test/             Regression tests (npm test)
-  public/           Frontend: index.html, app.js, style.css (no build step)
+  public/           Frontend: index.html, app.js, style.css, ringkasanToko.js (Dashboard numbers) (no build step)
                     evaluasiIklan.js: shared mature-window and store-profit trial calculations
   data/app.db       SQLite database (gitignored; back it up)
   Dockerfile        Image built by the juserver deploy

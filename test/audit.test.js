@@ -69,6 +69,16 @@ test('partial returns subtract units once across multiple variants of a product'
 });
 
 // Load existing pure functions without starting Express, accessing credentials or a disk DB.
+// Budget helpers from app.js itself (one-line consts), so the ladder tests use the real rounding.
+const modalApp = (() => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'public/app.js'), 'utf8');
+  const baris = (nama) => src.match(new RegExp(`^const ${nama} = .*$`, 'm'))[0];
+  return vm.runInNewContext(`${baris('LANGKAH_MODAL')}
+${baris('bulatkanModal')}
+${baris('modalDitambah')}
+({ bulatkanModal, modalDitambah })`);
+})();
+
 function sourceFunction(file, name) {
   const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
   const start = source.indexOf(`function ${name}(`);
@@ -154,7 +164,7 @@ test('running-ad ladder: target cap, budget steps on mature days, and attributio
       kampanye: [{ kodeProduk: 'p', status: 'Berjalan', perHari: perHari || {} }], setelanApi: { p: setelan } },
     aturanTerakhir: aturan, hariIniWib: () => '2026-10-10',
     geserHari: (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); },
-    bulatkanModal: (rp) => Math.max(0, Math.round(rp / 5000) * 5000), bulatkanTargetBawah: (n) => Math.floor(n * 10 + 1e-9) / 10,
+    bulatkanModal: modalApp.bulatkanModal, modalDitambah: modalApp.modalDitambah, bulatkanTargetBawah: (n) => Math.floor(n * 10 + 1e-9) / 10,
     LANGKAH_TARGET: 1.2, LANGKAH_MODAL: 1.2, MODAL_HABIS: 0.9, HARI_TUNGGU_UBAH: 15, LANGKAH_TUMBUH: 0.85, RUANG_TUMBUH: 1.2,
     batasTargetShopee: (st) => (st.rekomendasi ? Math.floor(st.rekomendasi.tinggi * 1.25 * 10 + 1e-9) / 10 : null),
     metrikBerjalan: (p) => p.berjalan || p, dariApi: () => true, setelanProduk: () => setelan, berakhirSegera: () => null,
@@ -191,6 +201,10 @@ test('running-ad ladder: target cap, budget steps on mature days, and attributio
   }
   b = run({ aksi: 'untung' }, { target_roas: 9, modal_harian: 60000 }, { perHari: penuh });
   assert.equal(b.keputusan, 'tambah'); assert.equal(b.modalBaru, 70000);
+  // A small budget still goes up: 10 rb × 1.2 rounds back to 10 rb, so the step is one Rp 5.000 (audit 23/11).
+  const kecil = {}; for (const d of Object.keys(penuh)) kecil[d] = { biaya: 9500 };
+  b = run({ aksi: 'untung' }, { target_roas: 9, modal_harian: 10000 }, { perHari: kecil });
+  assert.equal(b.keputusan, 'tambah'); assert.equal(b.modalBaru, 15000);
   b = run({ aksi: 'untung' }, { target_roas: 9, modal_harian: 60000 }, { perHari: penuh, aturan: { kelas: 'aturan-kurangi' } });
   assert.equal(b.keputusan, 'lanjut'); assert.equal(b.alasan, 'toko-turun');
   // Profitable ad that spends < 90% with direct ROAS ≥ 1.2 × minimum: target −15% to grow (user, 01/10),
@@ -225,7 +239,7 @@ test('same decision: the ad with the biggest 7-day loss comes first, not the big
   ];
   const baris = vm.runInNewContext(`${src};keputusanBerjalan()`, { sumberIklan: () => null,
     dataIklan: { sumber: 'api', produk, kampanye: [], setelanApi: {} }, aturanTerakhir: null, hariIniWib: () => '2026-10-10',
-    geserHari: (iso) => iso, bulatkanModal: (rp) => rp, bulatkanTargetBawah: (n) => Math.floor(n * 10 + 1e-9) / 10,
+    geserHari: (iso) => iso, bulatkanModal: (rp) => rp, modalDitambah: (m) => m * 1.2, bulatkanTargetBawah: (n) => Math.floor(n * 10 + 1e-9) / 10,
     LANGKAH_TARGET: 1.2, LANGKAH_MODAL: 1.2, MODAL_HABIS: 0.9, HARI_TUNGGU_UBAH: 15, LANGKAH_TUMBUH: 0.85, RUANG_TUMBUH: 1.2, batasTargetShopee: () => null,
     metrikBerjalan: (p) => p.berjalan, dariApi: () => true, setelanProduk: () => ({ target_roas: 9, modal_harian: 60000 }),
     berakhirSegera: () => null, terapkanGanti: () => {}, saranIklanSekarang: () => null,

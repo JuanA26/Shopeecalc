@@ -183,12 +183,12 @@ function daftarStok(baris, petaHpp, terjual30 = new Map(), modalKode = new Map()
   }).sort((a, b) => (b.modal ?? -1) - (a.modal ?? -1) || b.stok - a.stok);
 }
 
-// Modal per produk dari stok tiap varian × HPP varian (HPP kode barang, kalau tidak ada HPP produk),
-// hanya untuk produk yang punya HPP kode. lengkap = semua varian berstok punya HPP.
+// Modal per produk dari stok tiap varian × HPP varian (hppKode.js), untuk produk yang punya HPP kode atau
+// listing multi jenis (HPP produk tidak dipakai di sana). lengkap = semua varian berstok punya HPP.
 function modalPerKode(varianStok, peta) {
   const hasil = new Map();
   for (const v of varianStok) {
-    if (!peta.kode.has(v.id_produk) || !(v.stok > 0)) continue;
+    if (!(peta.kode.has(v.id_produk) || (peta.multi && peta.multi(v.id_produk))) || !(v.stok > 0)) continue;
     const r = hasil.get(v.id_produk) || { modal: 0, stok: 0, lengkap: true };
     const hpp = peta.hppVarian(v.id_produk, v.nama_varian);
     if (hpp > 0) r.modal += v.stok * hpp; else r.lengkap = false;

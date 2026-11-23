@@ -119,9 +119,12 @@ test('security headers, cross-site block, login limit, and login survives a rest
     { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: sid }, body });
   assert.equal((await kodePut('123', '0510', '{"hpp":125000}')).status, 200);
   assert.equal((await kodePut('123', 'L01/N01', '{"hpp":90000}')).status, 200);
-  assert.equal((await kodePut('123', 'Hitam', '{"hpp":1}')).status, 400);
+  // A colour name is a type only in a listing with 2+ codes (123 now has two coded HPPs); plain product 456
+  // refuses it, and a name with a comma is never a key.
+  assert.equal((await kodePut('456', 'Hitam', '{"hpp":1}')).status, 400);
+  assert.equal((await kodePut('123', 'Hitam,XL', '{"hpp":1}')).status, 400);
   assert.equal((await kodePut('123', '510', '{"hpp":-1}')).status, 400);
-  assert.deepEqual(await impor('ID Produk,Nama Produk,Kode,Harga Modal (HPP)\n123,Jacket,510,140000\n123,Jacket,Hitam,1\n123,Jacket,,6\n'),
+  assert.deepEqual(await impor('ID Produk,Nama Produk,Kode,Harga Modal (HPP)\n123,Jacket,510,140000\n456,Rok,Hitam,1\n123,Jacket,,6\n'),
     { ok: true, ditambahkan: 1, diperbarui: 1, dilewati: 1 });
   const kode = (await (await fetch(`${BASE}/api/hpp-kode`, { headers: { Cookie: sid } })).json()).kode.map((r) => [r.kode, r.hpp]);
   assert.deepEqual(kode, [['0510', 125000], ['510', 140000], ['L01/N01', 90000]]);

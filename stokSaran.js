@@ -34,8 +34,11 @@ function rekapPenjualan(items, hppVarian, hariIni) {
     const tgl = String(it.waktuPesanan || '').slice(0, 10);
     const r = produk.get(it.idProduk) || { pcs30: 0, untung30: 0, hppLengkap: true, pcs60: 0, retur60: 0 };
     r.pcs60 += it.jumlah || 0;
-    if (it.dikembalikan) r.retur60 += it.jumlah || 0;
-    else if (tgl >= dari30) {
+    if (it.dikembalikan) {
+      r.retur60 += it.jumlah || 0;
+      // Sisa dana retur (sering minus: ongkir balik) ikut untung, sama seperti Kalkulator/Dashboard/Excel.
+      if (tgl >= dari30) r.untung30 += it.totalPenghasilan || 0;
+    } else if (tgl >= dari30) {
       r.pcs30 += it.jumlah || 0;
       const hpp = hppVarian(it.idProduk, it.namaModel);
       r.untung30 += (it.totalPenghasilan || 0) - (hpp > 0 ? hpp : 0) * (it.jumlah || 0);
@@ -137,7 +140,8 @@ function saranCuciGudang({ produk, lakuTerakhir, dataMulai, hariIni, rasio }) {
 function hitungStokLengkap(db, shopId, hariIni, { bacaItemPesanan, rasio }) {
   const shop = String(shopId);
   const peta = bacaPetaHpp(db);
-  const petaHpp = peta.produk;
+  // HPP produk; listing multi jenis tidak punya HPP produk (modal dari HPP tiap jenis lewat modalPerKode).
+  const petaHpp = new Map([...peta.produk].filter(([id]) => !peta.multi(id)));
   const items = bacaItemPesanan(db, shop, geserHari(hariIni, -59), hariIni, rasio);
   const varianStok = db.prepare('SELECT * FROM stok_varian WHERE shop_id = ?').all(shop);
   const produk = daftarStok(db.prepare('SELECT * FROM stok_produk WHERE shop_id = ?').all(shop), petaHpp, hitungTerjual(items, geserHari(hariIni, -29)),
@@ -148,8 +152,14 @@ function hitungStokLengkap(db, shopId, hariIni, { bacaItemPesanan, rasio }) {
         WHERE o.shop_id = ? AND o.status NOT IN (${bukan})
       UNION ALL SELECT i.id_produk, substr(p.waktu_pesanan, 1, 10) FROM api_pesanan p JOIN api_pesanan_item i ON i.order_sn = p.order_sn
         WHERE p.shop_id = ? AND p.waktu_pesanan <> '') GROUP BY id_produk`).all(shop, shop).map((r) => [r.id_produk, r.t]));
-  const dataMulai = String(db.prepare(`SELECT MIN(t) AS t FROM (SELECT MIN(tanggal_pesanan) AS t FROM api_order WHERE shop_id = ?
-    UNION ALL SELECT MIN(waktu_pesanan) FROM api_pesanan WHERE shop_id = ? AND waktu_pesanan <> '')`).get(shop, shop).t || '').slice(0, 10);
+  // Data pesanan lengkap mulai: pesanan diambil menurut waktu UBAH (sinkronShopee.js), jadi pesanan lama yang baru
+  // berubah (mis. batal) ikut tersimpan dan membuat tanggal pesanan tertua terlalu awal. Semua pesanan yang DIBUAT
+  // sejak waktu ubah tertua pasti tersimpan → tanggal itu batas bawahnya (audit 23/11).
+  const tertua = db.prepare(`SELECT MIN(t) AS t FROM (SELECT MIN(tanggal_pesanan) AS t FROM api_order WHERE shop_id = ?
+    UNION ALL SELECT MIN(waktu_pesanan) FROM api_pesanan WHERE shop_id = ? AND waktu_pesanan <> '')`).get(shop, shop).t;
+  const ubahTertua = db.prepare('SELECT MIN(update_time) AS u FROM api_order WHERE shop_id = ? AND update_time > 0').get(shop).u;
+  const lengkapSejak = ubahTertua ? tanggalWib(ubahTertua) : '';
+  const dataMulai = [String(tertua || '').slice(0, 10), lengkapSejak].sort().pop();
   return {
     produk, kelompok: ringkasStok(produk),
     // varianSiap false = stok per varian belum pernah tersimpan (sebelum sinkron stok pertama setelah fitur ini).

@@ -88,47 +88,46 @@
 
       <!-- ---------- DASHBOARD ---------- -->
       <section id="halamanDashboard" class="halaman aktif">
-        <div class="judul-halaman">
-          <h1>Dashboard</h1>
-          <p class="keterangan">Ringkasan toko Happy Shop.</p>
-        </div>
-        <!-- Untung toko (angka utama) + 3 angka pintasan; seluruh kartu pintasan = tombol ke halamannya -->
-        <div class="dash-ringkas">
-          <div class="kartu kartu-untung" id="tugasUntung" aria-busy="true"><span class="kerangka pendek"></span><span class="kerangka besar"></span><span class="kerangka"></span><span class="tersembunyi">Memuat data...</span></div>
-          <button type="button" class="kartu kpi" data-buka-halaman="halamanIklan">
-            <span class="kpi-label">Biaya iklan</span>
-            <span class="kpi-angka" id="widgetIklanBiaya">-</span>
-            <span class="kpi-ket" id="widgetIklanKosong">Memuat data iklan...</span>
-            <span class="kpi-ket tersembunyi" id="widgetIklanIsi">per hari, semua iklan</span>
-          </button>
-          <button type="button" class="kartu kpi" data-buka-halaman="halamanIklan">
-            <span class="kpi-label">Iklan perlu dikerjakan</span>
-            <span class="kpi-angka" id="widgetIklanRugi">-</span>
-            <span class="kpi-ket">Langkahnya ada di bawah</span>
-            <span class="kpi-buka">Analisis Iklan <svg class="ikon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></span>
-          </button>
-          <button type="button" class="kartu kpi" data-buka-halaman="halamanKalkulator">
-            <span class="kpi-label">Untung penjualan</span>
-            <span class="kpi-angka" id="widgetUntung">-</span>
-            <span class="kpi-ket" id="widgetKalkulatorKosong">Belum ada data penjualan.</span>
-            <span class="kpi-ket tersembunyi" id="widgetKalkulatorIsi">Margin <span id="widgetMargin">-</span> · <span id="widgetPeriode"></span></span>
-            <span class="kpi-buka">Kalkulator <svg class="ikon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></span>
-          </button>
-        </div>
-        <div class="kartu kartu-tugas" id="kartuTugas">
-          <div class="tugas-kepala">
-            <h2>Tugas Minggu Ini</h2>
-            <span id="tugasTanggal" class="info-jumlah-data"></span>
+        <div class="judul-halaman judul-dashboard">
+          <div>
+            <h1>Dashboard</h1>
+            <p class="keterangan" id="dashRentang">Ringkasan toko Happy Shop.</p>
           </div>
-          <div id="tugasDaftar"></div>
-          <div id="tugasLain"></div>
-          <div id="tugasHasil"></div>
-          <details class="details-dalam saran-iklan" id="saranIklan" hidden>
-            <summary>Saran iklan: produk yang layak diiklankan</summary>
-            <div id="saranIklanIsi"></div>
-          </details>
-          <p class="keterangan tugas-cara">Semua perubahan iklan dilakukan di Seller Centre → Iklan Shopee.</p>
+          <div class="segmen" role="group" aria-label="Periode">
+            <button type="button" class="pill-filter" data-periode-dash="7">7 hari</button>
+            <button type="button" class="pill-filter aktif" data-periode-dash="30">30 hari</button>
+            <button type="button" class="pill-filter" data-periode-dash="bulan">Bulan ini</button>
+          </div>
         </div>
+        <!-- Untung bersih (angka utama) dengan rinciannya, lalu 3 angka dengan perbandingan periode sebelumnya -->
+        <div class="dash-ringkas">
+          <div class="kartu kartu-untung" id="dashUntung" aria-busy="true"><span class="kerangka pendek"></span><span class="kerangka besar"></span><span class="kerangka"></span><span class="tersembunyi">Memuat data...</span></div>
+          <div class="kartu kpi" id="dashOmzet"><span class="kpi-label">Penjualan</span><span class="kpi-angka">-</span></div>
+          <div class="kartu kpi" id="dashIklan"><span class="kpi-label">Biaya iklan</span><span class="kpi-angka">-</span></div>
+          <div class="kartu kpi" id="dashPesanan"><span class="kpi-label">Pesanan</span><span class="kpi-angka">-</span></div>
+        </div>
+        <p class="catatan-perkiraan tersembunyi" id="dashCatatan"></p>
+
+        <div class="kartu" id="kartuGrafikDash">
+          <div class="grafik-kepala"><h2>Untung bersih dan biaya iklan per hari</h2></div>
+          <div class="legenda" id="legendaDash"></div>
+          <div class="plot">
+            <div id="areaGrafikDash"></div>
+            <div class="tip tersembunyi" id="tooltipDash" role="status"></div>
+          </div>
+          <details class="details-dalam lihat-angka">
+            <summary>Lihat angkanya</summary>
+            <div class="gulir"><table class="angka" id="tabelAngkaDash"></table></div>
+          </details>
+        </div>
+
+        <div class="kartu" id="kartuProdukDash">
+          <div class="grafik-kepala"><h2>Produk paling untung</h2></div>
+          <p class="keterangan">Untung penjualan, sebelum biaya iklan.</p>
+          <ol class="daftar-produk-dash" id="produkDash"></ol>
+        </div>
+
+        <button type="button" class="kartu pintasan-iklan tersembunyi" id="dashPintasIklan" data-buka-halaman="halamanIklan"></button>
       </section>
 
       <!-- ---------- KALKULATOR MARGIN (Unggah & Lihat Data + Harga Modal (HPP) sebagai sub-tab) ---------- -->
@@ -356,6 +355,12 @@
           <!-- Iklan berjalan per kelompok: Hentikan · Ganti · Ubah · Masa Belajar · Lanjutkan (renderGrupIklan) -->
           <div id="grupIklan"></div>
 
+          <!-- Saran iklan (saranIklan.js): pilihan, bukan tugas -->
+          <details class="kartu kartu-details saran-iklan" id="saranIklan" hidden>
+            <summary>Saran iklan: produk yang layak diiklankan</summary>
+            <div id="saranIklanIsi"></div>
+          </details>
+
           <!-- Iklan secara keseluruhan: untung toko setelah iklan per minggu (renderMingguan) -->
           <div class="kartu kartu-mingguan" id="kartuMingguan">
             <h2>Untung toko per minggu</h2>
@@ -578,6 +583,7 @@
 <script src="kodeVarian.js"></script>
 <script src="ekonomiProduk.js"></script>
 <script src="saranIklan.js"></script>
+<script src="ringkasanToko.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

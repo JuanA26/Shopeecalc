@@ -4,13 +4,15 @@
 const { geserHari: geser } = require('./util');
 const { BATAS_STOK_TIDAK_WAJAR } = require('./sinkronStok');
 const { hitungStokLengkap, ATURAN_STOK: A } = require('./stokSaran');
+const { bacaPetaHpp } = require('./hppKode');
 const seninDari = (iso) => { const d = new Date(iso + 'T00:00:00Z'); return geser(iso, -((d.getUTCDay() + 6) % 7)); };
 const bagi = (a, b) => (b ? a / b : null);
 const bulat = (n, d = 0) => (n === null || n === undefined || !Number.isFinite(n) ? null : Math.round(n * 10 ** d) / 10 ** d);
 
 // Kelompok untung per tanggal/minggu/bulan. untung_perkiraan memakai cara kartu mingguan aplikasi:
-// baris tanpa HPP diperkirakan pakai margin baris ber-HPP di kelompok yang sama, + saldo retur.
-function kelompokkan(items, kunci) {
+// baris tanpa HPP diperkirakan pakai margin baris ber-HPP di kelompok yang sama, + saldo retur. Kelompok tanpa
+// satu pun baris ber-HPP memakai marginCadangan (margin semua data), bukan 0% (audit 23/11).
+function kelompokkan(items, kunci, marginCadangan = 0) {
   const peta = new Map();
   for (const it of items) {
     const d = String(it.waktuPesanan || '').slice(0, 10);
@@ -28,7 +30,7 @@ function kelompokkan(items, kunci) {
     if (it.hpp !== null && it.untung !== null) { g.penghasilanHpp += it.totalPenghasilan || 0; g.hpp += it.hppTotal || 0; g.untungDiketahui += it.untung; }
   }
   for (const g of peta.values()) {
-    const margin = bagi(g.untungDiketahui, g.penghasilanHpp) ?? 0;
+    const margin = bagi(g.untungDiketahui, g.penghasilanHpp) ?? marginCadangan;
     g.untungPerkiraan = g.untungDiketahui + (g.penghasilan - g.penghasilanHpp) * margin + g.saldoRetur;
     g.bagianTanpaHpp = bagi(g.penghasilan - g.penghasilanHpp, g.penghasilan);
   }
@@ -54,7 +56,9 @@ function susunEkspor(db, shopId, { margin, rasioPerkiraan, bacaItemPesanan, hari
   for (const h of harian) biayaKampanyeHari.set(h.tanggal, (biayaKampanyeHari.get(h.tanggal) || 0) + h.biaya);
 
   // ---- Harian / mingguan / bulanan ----
-  const perHari = kelompokkan(items, (d) => d);
+  const semua = kelompokkan(items, () => 'semua').get('semua');
+  const marginSemua = (semua && bagi(semua.untungDiketahui, semua.penghasilanHpp)) ?? 0;
+  const perHari = kelompokkan(items, (d) => d, marginSemua);
   const iklanKelompok = (kunci) => {
     const peta = new Map();
     for (const r of tokoHarian) {
@@ -84,16 +88,16 @@ function susunEkspor(db, shopId, { margin, rasioPerkiraan, bacaItemPesanan, hari
     return [d, ...barisRingkas(perHari.get(d) || kosong(), ik, 1), ik ? bulat(biayaKampanyeHari.get(d) || 0) : null];
   });
 
-  const perMinggu = kelompokkan(items, seninDari), iklanMinggu = iklanKelompok(seninDari);
+  const perMinggu = kelompokkan(items, seninDari, marginSemua), iklanMinggu = iklanKelompok(seninDari);
   const mingguSemua = [...new Set([...perMinggu.keys(), ...iklanMinggu.keys()])].sort();
   const sheetMingguan = mingguSemua.map((m) => {
     const selesai = geser(m, 6);
-    const lengkap = selesai < geser(hariIni, -7);
+    const lengkap = selesai <= geser(hariIni, -7); // sama dengan kartu mingguan aplikasi
     return [m, selesai, lengkap ? 'ya' : 'belum (pesanan bisa batal / atribusi iklan belum matang)', ...barisRingkas(perMinggu.get(m) || kosong(), iklanMinggu.get(m), 7)];
   });
 
   const bulanDari = (d) => d.slice(0, 7);
-  const perBulan = kelompokkan(items, bulanDari), iklanBulan = iklanKelompok(bulanDari);
+  const perBulan = kelompokkan(items, bulanDari, marginSemua), iklanBulan = iklanKelompok(bulanDari);
   const bulanSemua = [...new Set([...perBulan.keys(), ...iklanBulan.keys()])].sort();
   const hariDalamBulan = (b) => new Date(Date.UTC(+b.slice(0, 4), +b.slice(5, 7), 0)).getUTCDate();
   const sheetBulanan = bulanSemua.map((b) => [b, ...barisRingkas(perBulan.get(b) || kosong(), iklanBulan.get(b), b === hariIni.slice(0, 7) ? Number(hariIni.slice(8)) : hariDalamBulan(b))]);
@@ -102,6 +106,7 @@ function susunEkspor(db, shopId, { margin, rasioPerkiraan, bacaItemPesanan, hari
   const hppRows = db.prepare('SELECT id_produk, nama_produk, hpp, updated_at FROM product_hpp ORDER BY nama_produk').all();
   const hppMap = new Map(hppRows.map((r) => [r.id_produk, r]));
   const hppKodeAda = new Set(db.prepare('SELECT DISTINCT id_produk FROM hpp_kode').all().map((r) => r.id_produk));
+  const petaHpp = bacaPetaHpp(db); // listing multi jenis: HPP produk tidak dipakai
   const produk = new Map();
   const ambilProduk = (id, nama) => {
     let p = produk.get(id);
@@ -128,8 +133,10 @@ function susunEkspor(db, shopId, { margin, rasioPerkiraan, bacaItemPesanan, hari
   const sheetProduk = [...produk.values()].sort((a, b) => b.omzet - a.omzet).map((p) => {
     const h = hppMap.get(p.id);
     const semuaHpp = p.pcsHpp === p.pcs && p.pcs > 0; // tiap baris punya HPP (produk atau kode barang)
-    // HPP per pcs: HPP produk; listing dengan HPP kode = rata-rata dari kode yang terjual.
-    const hppPcs = semuaHpp && hppKodeAda.has(p.id) ? bulat(p.hppTotal / p.pcs) : h ? h.hpp : null;
+    // HPP per pcs: HPP produk; listing dengan HPP kode = rata-rata dari kode yang terjual; listing multi jenis
+    // hanya rata-rata itu (kosong kalau ada jenis terjual yang belum diisi).
+    const hppPcs = semuaHpp && (hppKodeAda.has(p.id) || petaHpp.multi(p.id)) ? bulat(p.hppTotal / p.pcs)
+      : petaHpp.multi(p.id) ? null : h ? h.hpp : null;
     return [p.id, p.nama, hppPcs, p.pcs, bulat(p.omzet), bulat(p.penghasilan), semuaHpp ? bulat(p.untung) : null,
       semuaHpp ? bulat(bagi(p.untung, p.penghasilan), 4) : null, p.pcsRetur, p.pertama, p.terakhir, bulat(p.biayaIklan), bulat(p.omzetIklan),
       bulat(p.omzetLangsung), bulat(p.terjualLangsung), bulat(bagi(p.omzetLangsung, p.biayaIklan), 2), berjalan.has(p.id) ? 'ya' : ''];
@@ -235,7 +242,7 @@ function susunEkspor(db, shopId, { margin, rasioPerkiraan, bacaItemPesanan, hari
     ['Bulanan / Mingguan / Harian', 'Untung toko per periode. untung_diketahui = penghasilan − HPP (hanya barang ber-HPP). untung_perkiraan = untung_diketahui + penghasilan tanpa HPP × margin barang ber-HPP periode itu + saldo_retur. untung_setelah_iklan = untung_perkiraan − biaya_iklan_toko, hanya kalau data iklan lengkap setiap hari. Minggu = Senin–Minggu.'],
     ['Pesanan_Item', 'Satu baris per barang per pesanan. penghasilan = bagian dana cair (escrow) untuk barang itu. perkiraan = ya → dana belum cair, penghasilan diperkirakan dari rasio pencairan toko. dikembalikan = ya → barang diretur; HPP tidak dibebankan (stok dianggap kembali), penghasilan = saldo retur. kode = kode barang dari awal nama varian (kosong kalau tidak ada); hpp_per_pcs = HPP kode itu kalau diisi, kalau tidak HPP produk.'],
     ['Produk', 'Total per produk seluruh periode + biaya dan omzet iklan produk itu.'],
-    ['HPP', 'Harga modal per pcs yang diisi di aplikasi. kode kosong = HPP produk; kode terisi = HPP satu kode barang di listing itu (mis. 9669), mengalahkan HPP produk untuk varian yang namanya diawali kode itu. Produk tanpa baris di sini belum punya HPP.'],
+    ['HPP', 'Harga modal per pcs yang diisi di aplikasi. kode kosong = HPP produk; kode terisi = HPP satu jenis di listing itu (kode barang mis. 9669, atau nama varian tanpa kode mis. HITAM). Listing dengan 2 kode barang atau lebih: tiap jenis diisi sendiri dan HPP produk tidak dipakai (dipakai = tidak); jenis yang belum diisi = belum ada HPP. Listing lain: HPP kode mengalahkan HPP produk untuk varian yang namanya diawali kode itu. Produk tanpa baris di sini belum punya HPP.'],
     ['Iklan_Kampanye / Iklan_Harian', 'Kampanye GMV Max dari Shopee Ads API. omzet = atribusi luas Shopee (termasuk produk lain, 7 hari setelah klik, termasuk pesanan batal). omzet_langsung = hanya produk yang diiklankan. Angka hari terakhir masih bisa naik sampai 7 hari.'],
     ['Iklan_Toko_Harian', 'Total iklan seluruh toko per hari. selisih = iklan di luar kampanye produk (iklan toko).'],
     ['Riwayat_Setelan', 'Setiap perubahan Target ROAS / Modal Harian yang terlihat saat sinkron. Sebelum = 7 hari sebelum tanggal perubahan, sesudah = 7 hari setelahnya (hari perubahan dilewati). untung_toko_per_hari = untung perkiraan semua produk − biaya iklan toko (rata-rata 7 hari; kosong kalau ada hari tanpa data). matang = sudah lewat 15 hari (atribusi lengkap). perubahan_lain_berdekatan > 0 berarti hasil bercampur (aplikasi menghitung beberapa perubahan satu iklan di hari yang sama sebagai satu perubahan; sheet ini tetap mencatat semuanya). Ini observasi, bukan bukti sebab-akibat.'],
@@ -269,10 +276,10 @@ function susunEkspor(db, shopId, { margin, rasioPerkiraan, bacaItemPesanan, hari
       'modal_beli', 'produk_terjual_30_hari', 'untung_per_minggu'], baris: sheetBeli },
     { nama: 'Cuci_Gudang', kolom: ['id_produk', 'nama_produk', 'status_shopee', 'stok_pcs', 'hpp_per_pcs', 'modal', 'harga_termurah', 'harga_termahal',
       'tidak_laku_sejak', 'hari_tidak_laku', 'pernah_laku', 'tahap', 'harga_impas', 'harga_saran', 'sudah_turun', 'uang_kembali'], baris: sheetCuci },
-    { nama: 'HPP', kolom: ['id_produk', 'nama_produk', 'kode', 'hpp_per_pcs', 'diubah'], baris: [
-      ...hppRows.map((r) => [r.id_produk, r.nama_produk, '', r.hpp, r.updated_at]),
+    { nama: 'HPP', kolom: ['id_produk', 'nama_produk', 'kode', 'hpp_per_pcs', 'diubah', 'dipakai'], baris: [
+      ...hppRows.map((r) => [r.id_produk, r.nama_produk, '', r.hpp, r.updated_at, petaHpp.multi(r.id_produk) ? 'tidak (diisi per jenis)' : 'ya']),
       ...db.prepare('SELECT id_produk, kode, hpp, updated_at FROM hpp_kode ORDER BY id_produk, kode').all()
-        .map((r) => [r.id_produk, (hppMap.get(r.id_produk) || {}).nama_produk || '', r.kode, r.hpp, r.updated_at]),
+        .map((r) => [r.id_produk, (hppMap.get(r.id_produk) || {}).nama_produk || '', r.kode, r.hpp, r.updated_at, 'ya']),
     ] },
     { nama: 'Iklan_Kampanye', kolom: ['campaign_id', 'id_produk', 'nama_iklan', 'status', 'mode', 'target_roas', 'modal_harian', 'mulai', 'selesai',
       'rekomendasi_rendah', 'rekomendasi_tengah', 'rekomendasi_tinggi', 'biaya', 'omzet_shopee', 'omzet_langsung', 'pcs_shopee', 'pcs_langsung',

@@ -11,7 +11,7 @@
 //   3. get_order_detail     — tanggal pesanan dibuat + status.
 //   4. get_return_detail    — hanya untuk pesanan yang punya retur: barang mana yang diretur.
 // Semua endpoint di atas baca-saja (lihat ENDPOINT_BACA_SAJA di shopeeApi.js).
-const { tanggalWib, geserHari, potong, cekError } = require('./util');
+const { tanggalWib, hariIniWib, geserHari, potong, cekError } = require('./util');
 
 const JENDELA_HARI = 14; // get_escrow_list: rentang per panggilan dibuat pendek supaya aman
 const UKURAN_BATCH = 50; // batas order_sn per panggilan get_escrow_detail_batch / get_order_detail
@@ -444,14 +444,16 @@ async function sinkronkan({ db, panggil, shopId, hariMundur, onProgres } = {}) {
 const STATUS_BUKAN_PENJUALAN = new Set(['UNPAID', 'CANCELLED', 'IN_CANCEL']);
 
 // Bagian harga jual yang benar-benar diterima penjual (Σ penghasilan ÷ Σ harga) dari pesanan
-// yang sudah cair 60 hari terakhir — dipakai untuk memperkirakan penghasilan pesanan yang
-// belum cair. null kalau belum ada data.
+// yang sudah cair 60 hari terakhir (tanggal WIB) — dipakai untuk memperkirakan penghasilan pesanan
+// yang belum cair. Tanpa retur dan tanpa pesanan yang sekarang berstatus batal. null kalau belum ada data.
 function rasioPencairanToko(db, shopId) {
   const r = db.prepare(
     `SELECT SUM(i.total_penghasilan) AS penghasilan, SUM(i.harga_produk) AS harga
      FROM api_pesanan p JOIN api_pesanan_item i ON i.order_sn = p.order_sn
-     WHERE p.shop_id = ? AND i.dikembalikan = 0 AND p.tanggal_dilepaskan >= date('now', '-60 days')`
-  ).get(String(shopId));
+     LEFT JOIN api_order o ON o.order_sn = p.order_sn
+     WHERE p.shop_id = ? AND i.dikembalikan = 0 AND p.tanggal_dilepaskan >= ?
+       AND COALESCE(o.status, '') NOT IN ('CANCELLED', 'IN_CANCEL', 'UNPAID')`
+  ).get(String(shopId), geserHari(hariIniWib(), -60));
   return r && r.harga > 0 ? r.penghasilan / r.harga : null;
 }
 
@@ -505,7 +507,7 @@ function bacaItemPesanan(db, shopId, dari, sampai, rasioPerkiraan) {
   const pasti = db.prepare(
     // Tanggal pesanan dari api_pesanan; kalau kosong (rincian pesanan gagal diambil waktu itu)
     // pakai tanggal dari api_order, supaya pesanan itu tidak hilang dari semua periode.
-    `SELECT p.order_sn, COALESCE(NULLIF(p.waktu_pesanan, ''), o.tanggal_pesanan) AS waktu_pesanan, p.tanggal_dilepaskan, i.*
+    `SELECT p.order_sn, COALESCE(NULLIF(p.waktu_pesanan, ''), o.tanggal_pesanan) AS waktu_pesanan, p.tanggal_dilepaskan, o.status AS status_order, i.*
      FROM api_pesanan p JOIN api_pesanan_item i ON i.order_sn = p.order_sn
      LEFT JOIN api_order o ON o.order_sn = p.order_sn
      WHERE p.shop_id = ? AND COALESCE(NULLIF(p.waktu_pesanan, ''), o.tanggal_pesanan) BETWEEN ? AND ?`
@@ -519,7 +521,9 @@ function bacaItemPesanan(db, shopId, dari, sampai, rasioPerkiraan) {
     tanggalDilepaskan: r.tanggal_dilepaskan,
     totalPenghasilan: r.total_penghasilan,
     hargaProduk: r.harga_produk,
-    dikembalikan: !!r.dikembalikan,
+    // Dana sudah cair tapi pesanannya sekarang batal (mis. gagal kirim): barang kembali seperti retur —
+    // HPP tidak dihitung, sisa dana (biasanya 0 atau minus ongkir) tetap masuk untung.
+    dikembalikan: !!r.dikembalikan || STATUS_BUKAN_PENJUALAN.has(r.status_order),
     jumlahPengembalian: r.jumlah_pengembalian,
     jumlah: r.jumlah,
     perkiraan: false,

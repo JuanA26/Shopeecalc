@@ -30,7 +30,9 @@
     const ambil = (id, nama) => {
       let p = produk.get(id);
       if (!p) produk.set(id, p = { idProduk: id, nama: nama || id, pcsA: 0, pcs: 0, retur: 0,
-        biaya: 0, omzetLangsung: 0, hari: 0, berjalan: false, biayaBerjalan: 0, omzetBerjalan: 0, hariBerjalan: 0, kampanye: [] });
+        biaya: 0, omzetLangsung: 0, hari: 0, berjalan: false, biayaBerjalan: 0, omzetBerjalan: 0, hariBerjalan: 0, kampanye: [],
+        // Tanggal berbeda (bukan per kampanye): dua iklan satu produk di hari yang sama = 1 hari (audit 23/11).
+        tglBiaya: new Set(), tglBerjalan: new Set() });
       if (nama && p.nama === id) p.nama = nama;
       return p;
     };
@@ -51,10 +53,10 @@
         if (d > sampai) continue;
         p.biaya += v.biaya || 0; p.omzetLangsung += v.omzetLangsung || 0;
         c.biaya += v.biaya || 0; c.omzetLangsung += v.omzetLangsung || 0;
-        if (v.biaya > 0) p.hari += 1;
+        if (v.biaya > 0) { p.tglBiaya.add(d); p.hari = p.tglBiaya.size; }
         if (k.status === 'Berjalan' && d <= sampaiGanti) {
           p.biayaBerjalan += v.biaya || 0; p.omzetBerjalan += v.omzetLangsung || 0;
-          if (v.biaya > 0) p.hariBerjalan += 1;
+          if (v.biaya > 0) { p.tglBerjalan.add(d); p.hariBerjalan = p.tglBerjalan.size; }
         }
       }
       p.kampanye.push(c);

@@ -4,7 +4,7 @@
 //   Kalkulator Margin: tren harian, tabel pesanan · Tab HPP · Impor CSV HPP
 //   Analisis Iklan: muat data iklan, untung toko per minggu, tabel semua produk,
 //     keputusanBerjalan() = saran per iklan (aturan: notes/calculations.md)
-//   Tugas Minggu Ini (Dashboard) · Stok · Pengaturan (diagnostik + unduh Excel) · Mulai
+//   Dashboard (untung bersih, biaya iklan, grafik) · Stok · Pengaturan (diagnostik + unduh Excel) · Mulai
 // Perhitungan murni yang juga dipakai server/tes ada di evaluasiIklan.js.
 // Cari bagian dengan "// ======".
 
@@ -71,18 +71,35 @@ let dataHasilUpload = null; // { items, ringkasan } — periode yang dipilih di 
 let dataPenjualanIklan = null;
 const sumberIklan = () => dataPenjualanIklan || dataHasilUpload;
 let daftarHpp = [];         // dari GET /api/hpp
-let hppKode = { kode: [], stok: {} }; // dari GET /api/hpp-kode: HPP per kode barang + kode yang ada di stok
-// HPP satu baris pesanan, sama dengan server (hppKode.js): HPP kode barang dulu, lalu HPP produk.
+// Dari GET /api/hpp-kode: HPP per kode/jenis, kode yang ada di stok, dan jenis tiap listing multi jenis
+// (≥ 2 kode barang; hppKode.js): { idProduk: [{ kunci, kode, hpp, stok, terakhirLaku }] }.
+let hppKode = { kode: [], stok: {}, jenis: {} };
+const jenisMulti = (idProduk) => (hppKode.jenis && hppKode.jenis[idProduk]) || null;
+// HPP satu baris pesanan, sama dengan server (hppKode.js): listing multi jenis hanya HPP jenisnya;
+// listing lain HPP kode barang dulu, lalu HPP produk.
 function petaHppBaris() {
   const produk = new Map(daftarHpp.map((r) => [r.id_produk, r.hpp]));
   const perKode = new Map(hppKode.kode.map((r) => [`${r.id_produk}|${r.kode}`, r.hpp]));
   return (idProduk, namaModel) => {
+    if (jenisMulti(idProduk)) {
+      const j = KodeVarian.kunciJenis(namaModel);
+      return j && perKode.has(`${idProduk}|${j}`) ? perKode.get(`${idProduk}|${j}`) : null;
+    }
     const k = KodeVarian.kodeVarian(namaModel);
     if (k && perKode.has(`${idProduk}|${k}`)) return perKode.get(`${idProduk}|${k}`);
     return produk.has(idProduk) ? produk.get(idProduk) : null;
   };
 }
 const adaHppKode = (idProduk) => hppKode.kode.some((r) => r.id_produk === idProduk);
+// Jenis yang masih dijual: ada stok, atau laku 90 hari terakhir. Jenis lama tidak wajib diisi.
+const jenisAktif = (j) => j.stok > 0 || (!!j.terakhirLaku && j.terakhirLaku >= geserHari(hariIniWib(), -89));
+// Listing multi jenis lengkap = semua jenis yang masih dijual sudah punya HPP (kalau tidak ada yang aktif: semua).
+function jenisLengkap(idProduk) {
+  const daftar = jenisMulti(idProduk) || [];
+  const aktif = daftar.filter(jenisAktif);
+  return (aktif.length ? aktif : daftar).every((j) => hppJenis(idProduk, j.kunci) !== null);
+}
+const hppJenis = (idProduk, kunci) => { const r = hppKode.kode.find((x) => x.id_produk === idProduk && x.kode === kunci); return r ? r.hpp : null; };
 let sortKolom = null;       // nama kolom yang sedang diurutkan di tabel Data, mis. "marginPersen"
 let sortArah = 1;           // 1 = naik (A-Z / kecil-besar), -1 = turun
 
@@ -174,6 +191,7 @@ function bukaHalaman(idHalaman) {
   // Grafik tren diukur dari lebar kartunya — gambar ulang begitu halamannya kelihatan.
   if (idHalaman === 'halamanKalkulator' && dataHasilUpload) renderTren();
   if (idHalaman === 'halamanIklan') gambarGrafikMingguan();
+  if (idHalaman === 'halamanDashboard') gambarGrafikDashboard();
   if (idHalaman === 'halamanPengaturan') muatDiagnostik();
 }
 
@@ -228,7 +246,7 @@ window.addEventListener('pointerup', () => {
 });
 aturPanahNav();
 
-// Tombol "Buka Kalkulator" dsb. di dalam widget Dashboard pindah halaman juga
+// Tombol dengan data-buka-halaman (mis. pintasan Analisis Iklan di Dashboard) pindah halaman
 document.querySelectorAll('[data-buka-halaman]').forEach((btn) => {
   btn.addEventListener('click', () => bukaHalaman(btn.dataset.bukaHalaman));
 });
@@ -254,7 +272,8 @@ function terapkanDataPenjualan(body) {
   areaRingkasan.classList.remove('tersembunyi');
   renderTren();
   hitungUlangIklan(); // rasio pencairan & harga dari data ini dipakai halaman Analisis Iklan juga
-  if (!dataIklan) { renderMingguan(); renderTugas(); } // belum ada data iklan: tetap tampilkan untung toko per minggu
+  if (!dataIklan) renderMingguan(); // belum ada data iklan: tetap tampilkan untung toko per minggu
+  renderDashboard();
 }
 
 // ====== Data otomatis dari Shopee (sinkron API) ======
@@ -529,7 +548,8 @@ async function muatDataPenjualanIklan() {
   } catch (_) { /* belum terhubung / belum ada data — Analisis Iklan memakai angka standar */ }
   if (!dataIklan || dataIklan.sumber === 'api') await muatIklanDariShopee();
   else hitungUlangIklan();
-  if (!dataIklan) { renderMingguan(); renderTugas(); }
+  if (!dataIklan) renderMingguan();
+  renderDashboard();
 }
 
 // Dipanggil sekali setelah login: cek koneksi, lalu langsung tampilkan 30 hari terakhir.
@@ -613,16 +633,6 @@ function renderRingkasan(r) {
   document.getElementById('kartuBelumHpp').classList.toggle('tersembunyi', r.jumlahBelumAdaHpp === 0);
   document.getElementById('ringkasanDikembalikan').textContent = `${r.jumlahDikembalikan || 0} pesanan`;
   document.getElementById('kartuDikembalikan').classList.toggle('tersembunyi', !r.jumlahDikembalikan);
-
-  // Widget "Kalkulator Margin" di Dashboard ikut diperbarui dengan angka yang sama
-  document.getElementById('widgetUntung').textContent = formatRupiah(r.totalUntung);
-  document.getElementById('widgetMargin').textContent = formatPersen(r.marginRataRataPersen);
-  document.getElementById('widgetKalkulatorKosong').classList.add('tersembunyi');
-  // Periode angka di widget = periode yang sedang dipilih di Kalkulator.
-  const elPeriode = document.getElementById('widgetPeriode');
-  elPeriode.textContent = r.periode ? teksPeriode(r.periode) : '';
-  elPeriode.classList.toggle('tersembunyi', !r.periode);
-  document.getElementById('widgetKalkulatorIsi').classList.remove('tersembunyi');
 }
 
 // ====== Tren Penjualan Harian ======
@@ -868,6 +878,7 @@ window.addEventListener('resize', () => {
   jedaResizeTren = setTimeout(() => {
     if (dataHasilUpload) renderTren();
     gambarGrafikMingguan();
+    gambarGrafikDashboard();
   }, 150);
 });
 
@@ -961,8 +972,8 @@ function renderTabelData(items) {
           ? `${formatRupiah(it.hppTotal)}<br><span class="pill pill-abu" title="HPP per 1 pcs: ${formatRupiah(it.hpp)}, dikali jumlah pcs di kolom &quot;Jumlah&quot; sebelah kiri.">${formatRupiah(it.hpp)}/pcs</span>`
           : formatRupiah(it.hpp)
         : `<div class="sel-hpp-cepat">
-             <input type="number" class="input-hpp-cepat" placeholder="Isi HPP" min="0"
-                    data-hpp-id="${escapeHtml(it.idProduk)}" data-hpp-nama="${escapeHtml(it.namaProduk)}">
+             <input type="number" class="input-hpp-cepat" placeholder="${it.jenis ? `HPP ${escapeHtml(it.jenis)}` : 'Isi HPP'}" min="0"
+                    data-hpp-id="${escapeHtml(it.idProduk)}" data-hpp-nama="${escapeHtml(it.namaProduk)}"${it.jenis ? ` data-hpp-jenis="${escapeHtml(it.jenis)}"` : ''}>
              <button type="button" class="tombol tombol-mini simpan-hpp-cepat" data-simpan-hpp>Simpan</button>
            </div>`;
 
@@ -1051,7 +1062,7 @@ function hitungUlangDanTampilkanUlang() {
     // "Jumlah") sebelum dikurangkan, sama seperti logika di server.js.
     const hppTotal = punyaHpp ? hpp * it.jumlah : null;
     const untung = punyaHpp ? it.totalPenghasilan - hppTotal : null;
-    const marginPersen = punyaHpp && it.totalPenghasilan !== 0 ? (untung / it.totalPenghasilan) * 100 : null;
+    const marginPersen = punyaHpp && it.totalPenghasilan > 0 ? (untung / it.totalPenghasilan) * 100 : null;
 
     if (punyaHpp) { totalHpp += hppTotal; totalUntung += untung; penghasilanDenganHpp += it.totalPenghasilan; } else { produkBelumAdaHpp.add(it.idProduk); }
 
@@ -1064,7 +1075,7 @@ function hitungUlangDanTampilkanUlang() {
     jumlahBaris: dataHasilUpload.items.length,
     totalPenghasilan, totalHpp, totalUntung,
     // Sama seperti server: margin hanya dari produk yang punya HPP.
-    marginRataRataPersen: penghasilanDenganHpp !== 0 ? (totalUntung / penghasilanDenganHpp) * 100 : null,
+    marginRataRataPersen: penghasilanDenganHpp > 0 ? (totalUntung / penghasilanDenganHpp) * 100 : null,
     penghasilanDenganHpp,
     jumlahBelumAdaHpp: produkBelumAdaHpp.size,
     jumlahDikembalikan: pesananDikembalikan.size,
@@ -1116,7 +1127,7 @@ function penjualanPerProduk(sumber = dataHasilUpload) {
     const t = peta.get(it.idProduk) || { pcs: 0, penghasilan: 0, hargaProduk: 0, pcsCair: 0, penghasilanCair: 0, hargaCair: 0,
       perKode: new Map(), hppCair: 0, pcsHppCair: 0 };
     t.pcs += it.jumlah || 1;
-    const kode = KodeVarian.kodeVarian(it.namaModel);
+    const kode = jenisMulti(it.idProduk) ? KodeVarian.kunciJenis(it.namaModel) : KodeVarian.kodeVarian(it.namaModel);
     if (kode) {
       const k = t.perKode.get(kode) || { pcs: 0, hargaProduk: 0 };
       k.pcs += it.jumlah || 1; k.hargaProduk += it.hargaProduk || 0;
@@ -1157,7 +1168,7 @@ function gabunganProdukUntukTabelHpp() {
   }
 
   // Produk yang sedang diiklankan tapi belum laku di periode ini tetap perlu HPP: tanpa itu iklannya
-  // tidak bisa dinilai (langkah "Isi HPP" di Dashboard menampilkannya).
+  // tidak bisa dinilai (banner "Isi HPP" di Analisis Iklan menampilkannya).
   for (const p of (dataIklan && dataIklan.produk) || []) {
     if (!(p.sedangBerjalan > 0) || p.aksi === 'toko' || sudahAda.has(p.idProduk) || belumPunyaHpp.some((r) => r.id_produk === p.idProduk)) continue;
     belumPunyaHpp.push({ id_produk: p.idProduk, nama_produk: p.namaProduk, hpp: null, updated_at: null, updated_by: null });
@@ -1165,7 +1176,10 @@ function gabunganProdukUntukTabelHpp() {
 
   const tempel = (r) => {
     const p = penjualan.get(r.id_produk);
-    return { ...r, terjualPcs: p ? p.pcs : 0, terjualRp: p ? p.penghasilan : 0, adaKode: adaHppKode(r.id_produk) };
+    const multi = !!jenisMulti(r.id_produk);
+    // adaKode = HPP sudah diisi lewat panel: listing multi jenis hanya kalau semua jenis yang dijual terisi
+    // (HPP produk tidak dipakai di sana), listing lain kalau ada HPP kode.
+    return { ...r, multi, terjualPcs: p ? p.pcs : 0, terjualRp: p ? p.penghasilan : 0, adaKode: multi ? jenisLengkap(r.id_produk) : adaHppKode(r.id_produk) };
   };
 
   // Produk yang belum ada HPP ditaruh di atas supaya langsung kelihatan perlu diisi —
@@ -1179,7 +1193,7 @@ function gabunganProdukUntukTabelHpp() {
 // atau semua produk sudah punya HPP.
 function renderRingkasanBelumHpp(semua) {
   const el = document.getElementById('ringkasanBelumHpp2');
-  const belum = semua.filter((r) => r.hpp === null && !r.adaKode && r.terjualRp > 0);
+  const belum = semua.filter((r) => !hppTerisi(r) && r.terjualRp > 0);
   if (!dataHasilUpload || !belum.length) { el.classList.add('tersembunyi'); return; }
   const totalRp = belum.reduce((t, r) => t + r.terjualRp, 0);
   el.innerHTML =
@@ -1190,6 +1204,8 @@ function renderRingkasanBelumHpp(semua) {
 }
 
 let filterHpp = 'semua'; // 'semua' | 'belum' | 'sudah'
+// Baris tab HPP sudah terisi: listing multi jenis = semua jenis yang dijual terisi; lainnya HPP produk atau kode.
+const hppTerisi = (r) => (r.multi ? r.adaKode : r.hpp !== null || r.adaKode);
 
 // Tabel HPP tidak digambar ulang selama orang sedang mengetik di dalamnya (muat ulang data iklan/penjualan
 // di latar bisa memanggil ini): ditunda sampai fokus keluar dari tabel, supaya isian tidak hilang.
@@ -1209,8 +1225,8 @@ function renderTabelHpp() {
     ? semua
     : semua.filter((r) => [r.id_produk, r.nama_produk].some((v) => String(v).toLowerCase().includes(kataKunci)));
 
-  if (filterHpp === 'belum') filtered = filtered.filter((r) => r.hpp === null && !r.adaKode);
-  if (filterHpp === 'sudah') filtered = filtered.filter((r) => r.hpp !== null || r.adaKode);
+  if (filterHpp === 'belum') filtered = filtered.filter((r) => !hppTerisi(r));
+  if (filterHpp === 'sudah') filtered = filtered.filter(hppTerisi);
 
   if (!filtered.length) {
     isiTabelHpp.innerHTML = `<tr><td colspan="7" class="teks-redup">Belum ada produk. Tambahkan di atas, atau unggah file dulu di tab "Unggah &amp; Lihat Data".</td></tr>`;
@@ -1229,7 +1245,7 @@ function renderTabelHpp() {
 
       const kode = panelHppKode(r);
       return `
-        <tr class="${punyaHpp || r.adaKode ? '' : 'baris-peringatan'}${kode ? ' baris-ada-kode' : ''}">
+        <tr class="${hppTerisi(r) ? '' : 'baris-peringatan'}${kode ? ' baris-ada-kode' : ''}">
           <td class="kolom-id" data-label="ID Produk">${escapeHtml(r.id_produk)}</td>
           <td class="kolom-nama" data-label="Nama Produk" title="${escapeHtml(r.nama_produk || '')}">${r.nama_produk ? escapeHtml(potongNama(r.nama_produk)) : '-'}${kode ? kode.tombol : ''}</td>
           <td class="kolom-angka kolom-terjual" data-label="Terjual (periode ini)">${
@@ -1237,10 +1253,10 @@ function renderTabelHpp() {
               ? `<span title="${escapeHtml(formatRupiah(r.terjualRp))}">${r.terjualPcs} pcs &middot; ${formatRupiahRingkas(r.terjualRp)}</span>`
               : '<span class="teks-redup">-</span>'
           }</td>
-          <td class="kolom-hpp kolom-angka" data-label="Harga Modal (HPP)">${kode ? '<span class="hpp-per-kode-ket">Diisi per kode</span>' : selHpp}</td>
+          <td class="kolom-hpp kolom-angka" data-label="Harga Modal (HPP)">${kode ? `<span class="hpp-per-kode-ket">${r.multi ? 'Diisi per jenis' : 'Diisi per kode'}</span>` : selHpp}</td>
           <td data-label="Terakhir Diubah">${r.updated_at ? escapeHtml(r.updated_at) : '<span class="teks-redup">Belum diisi</span>'}</td>
           <td data-label="Oleh">${escapeHtml(r.updated_by || '-')}</td>
-          <td data-label="">${punyaHpp && !kode ? `<button class="tombol tombol-hapus" data-hapus="${escapeHtml(r.id_produk)}">Hapus</button>` : ''}</td>
+          <td data-label="">${punyaHpp && !kode && !r.multi ? `<button class="tombol tombol-hapus" data-hapus="${escapeHtml(r.id_produk)}">Hapus</button>` : ''}</td>
         </tr>${kode ? kode.panel : ''}`;
     })
     .join('');
@@ -1298,52 +1314,77 @@ function renderTabelHpp() {
 }
 
 // Kode barang satu produk untuk isian HPP per kode: yang terjual di periode Kalkulator, yang ada di stok
-// sekarang, dan yang sudah punya HPP. Urut paling laku dulu.
+// sekarang, dan yang sudah punya HPP. Listing multi jenis: semua jenis yang pernah tercatat (server), juga
+// varian tanpa kode. Urut: masih dijual dulu, lalu paling laku.
 function kodeUntukProduk(idProduk) {
   const peta = new Map();
-  const ambil = (kode) => peta.get(kode) || peta.set(kode, { kode, pcs: 0, hargaProduk: 0, stok: null, hpp: null }).get(kode);
+  const multi = jenisMulti(idProduk);
+  const ambil = (kode) => peta.get(kode) || peta.set(kode, { kode, pcs: 0, hargaProduk: 0, stok: null, hpp: null, aktif: true, tanpaKode: false }).get(kode);
   const jual = penjualanPerProduk().get(idProduk);
   for (const [kode, k] of (jual && jual.perKode) || []) Object.assign(ambil(kode), { pcs: k.pcs, hargaProduk: k.hargaProduk });
-  for (const [kode, stok] of Object.entries(hppKode.stok[idProduk] || {})) ambil(kode).stok = stok;
+  if (multi) {
+    for (const j of multi) {
+      const k = ambil(j.kunci);
+      Object.assign(k, { stok: j.stok, aktif: jenisAktif(j) || k.pcs > 0, tanpaKode: !j.kode });
+    }
+  } else {
+    for (const [kode, stok] of Object.entries(hppKode.stok[idProduk] || {})) ambil(kode).stok = stok;
+  }
   for (const r of hppKode.kode) if (r.id_produk === idProduk) ambil(r.kode).hpp = r.hpp;
-  return [...peta.values()].sort((a, b) => b.pcs - a.pcs || (b.stok || 0) - (a.stok || 0) || a.kode.localeCompare(b.kode));
+  return [...peta.values()].sort((a, b) => (b.aktif - a.aktif) || b.pcs - a.pcs || (b.stok || 0) - (a.stok || 0) || a.kode.localeCompare(b.kode));
 }
 
 const kodeTerbuka = new Set(); // panel "HPP per kode" yang terbuka, tetap terbuka saat tabel digambar ulang
 
-const teksJumlahKode = (diisi, total) => `${diisi}/${total} kode diisi`;
+const teksJumlahKode = (diisi, total, kata = 'kode') => `${diisi}/${total} ${kata} diisi`;
 const statusKode = new Map(); // `${idProduk}|${kode}` → { teks, sampai }: "✓ Tersimpan" tetap terlihat beberapa detik
 
 // Produk dengan ≥ 2 kode barang: tombol buka/tutup (di bawah nama) + satu baris panel selebar tabel
 // berisi kartu per kode. null kalau produk ini cukup satu HPP.
+// Listing multi jenis (user 23/11): tiap jenis diisi sendiri, termasuk varian tanpa kode ("HITAM"); tidak ada
+// "Lainnya" dan HPP produk tidak dipakai. Jenis lama (tanpa stok, tidak laku 90 hari) di akhir, tidak wajib.
+// Listing lain dengan HPP kode: kartu per kode + "Lainnya" (= HPP produk, untuk varian lain).
 function panelHppKode(r) {
   const daftar = kodeUntukProduk(r.id_produk);
-  if (daftar.length < 2 && !daftar.some((k) => k.hpp !== null)) return null;
+  const multi = !!jenisMulti(r.id_produk);
+  if (!multi && daftar.length < 2 && !daftar.some((k) => k.hpp !== null)) return null;
   const id = escapeHtml(r.id_produk);
   const buka = kodeTerbuka.has(r.id_produk);
-  const diisi = daftar.filter((k) => k.hpp !== null).length;
-  const tombol = `<button type="button" class="tombol-kode${diisi === daftar.length ? ' lengkap' : ''}" data-buka-kode="${id}" aria-expanded="${buka}">` +
-    `<span>Isi HPP per kode</span><span class="jumlah-kode" data-jumlah-kode>${teksJumlahKode(diisi, daftar.length)}</span></button>`;
+  const aktif = multi ? daftar.filter((k) => k.aktif) : daftar;
+  const wajib = aktif.length ? aktif : daftar;
+  const diisi = wajib.filter((k) => k.hpp !== null).length;
+  const tombol = `<button type="button" class="tombol-kode${diisi === wajib.length ? ' lengkap' : ''}" data-buka-kode="${id}" aria-expanded="${buka}">` +
+    `<span>${multi ? 'Isi HPP per jenis' : 'Isi HPP per kode'}</span><span class="jumlah-kode" data-jumlah-kode>${teksJumlahKode(diisi, wajib.length, multi ? 'jenis' : 'kode')}</span></button>`;
   const kartu = daftar.map((k) => {
+    const lama = multi && !wajib.includes(k);
     const info = [k.pcs ? `${k.pcs} terjual` : 'belum terjual', k.pcs ? `harga ${rupiahPendek(k.hargaProduk / k.pcs)}` : '',
-      k.stok !== null ? `stok ${k.stok}` : ''].filter(Boolean).join(' · ');
-    return `<label class="kartu-kode${k.hpp !== null ? ' terisi' : ''}">` +
+      k.stok !== null ? `stok ${k.stok}` : '', k.tanpaKode ? 'tanpa kode' : '', lama ? 'tidak dijual lagi' : ''].filter(Boolean).join(' · ');
+    const placeholder = multi || r.hpp === null ? 'Isi HPP' : 'Ikut Lainnya';
+    return `<label class="kartu-kode${k.hpp !== null ? ' terisi' : ''}${lama ? ' kartu-lama' : ''}">` +
       `<span class="kartu-kode-atas"><span class="kode-nama">${escapeHtml(k.kode)}</span><span class="kode-status ok" aria-live="polite">${
         escapeHtml(teksStatusKode(r.id_produk, k.kode))}</span></span>` +
       `<span class="kode-info">${info}</span>` +
-      `<input type="number" min="0" inputmode="numeric" class="input-hpp-kode" value="${k.hpp ?? ''}" placeholder="${r.hpp !== null ? 'Ikut Lainnya' : 'Isi HPP'}"` +
-      ` data-kode-id="${id}" data-kode="${escapeHtml(k.kode)}" data-awal="${k.hpp ?? ''}" aria-label="HPP kode ${escapeHtml(k.kode)}"${akunBacaSaja ? ' disabled' : ''}></label>`;
+      `<input type="number" min="0" inputmode="numeric" class="input-hpp-kode" value="${k.hpp ?? ''}" placeholder="${placeholder}"` +
+      ` data-kode-id="${id}" data-kode="${escapeHtml(k.kode)}" data-awal="${k.hpp ?? ''}" data-wajib="${lama ? '' : '1'}"` +
+      ` aria-label="HPP ${multi ? 'jenis' : 'kode'} ${escapeHtml(k.kode)}"${akunBacaSaja ? ' disabled' : ''}></label>`;
   }).join('');
-  // "Lainnya" = HPP produk: untuk varian tanpa kode di namanya (mis. "Hitam") dan kode yang dikosongkan.
-  const jual = penjualanPerProduk().get(r.id_produk);
-  const tanpaKode = jual ? jual.pcs - [...jual.perKode.values()].reduce((t, k) => t + k.pcs, 0) : 0;
-  const lainnya = `<label class="kartu-kode kartu-lainnya${r.hpp !== null ? ' terisi' : ''}">` +
-    `<span class="kartu-kode-atas"><span class="kode-nama">Lainnya</span><span class="kode-status ok" aria-live="polite">${escapeHtml(teksStatusKode(r.id_produk, ''))}</span></span>` +
-    `<span class="kode-info">${tanpaKode > 0 ? `${tanpaKode} terjual tanpa kode` : 'varian tanpa kode'} · dipakai juga untuk kode yang kosong</span>` +
-    `<input type="number" min="0" inputmode="numeric" class="input-hpp-lainnya" value="${r.hpp ?? ''}" placeholder="Isi HPP"` +
-    ` data-id="${id}" data-nama="${escapeHtml(r.nama_produk || '')}" data-awal="${r.hpp ?? ''}" aria-label="HPP lainnya"${akunBacaSaja ? ' disabled' : ''}></label>`;
+  let lainnya = '', ket;
+  if (multi) {
+    ket = 'Listing ini berisi beberapa jenis barang. Isi HPP tiap jenis sendiri, lalu Enter. Jenis yang kosong dianggap belum ada HPP.' +
+      (r.hpp !== null ? ` HPP produk lama (${formatRupiah(r.hpp)}) tidak dipakai lagi.` : '');
+  } else {
+    // "Lainnya" = HPP produk: untuk varian tanpa kode di namanya (mis. "Hitam") dan kode yang dikosongkan.
+    const jual = penjualanPerProduk().get(r.id_produk);
+    const tanpaKode = jual ? jual.pcs - [...jual.perKode.values()].reduce((t, k) => t + k.pcs, 0) : 0;
+    lainnya = `<label class="kartu-kode kartu-lainnya${r.hpp !== null ? ' terisi' : ''}">` +
+      `<span class="kartu-kode-atas"><span class="kode-nama">Lainnya</span><span class="kode-status ok" aria-live="polite">${escapeHtml(teksStatusKode(r.id_produk, ''))}</span></span>` +
+      `<span class="kode-info">${tanpaKode > 0 ? `${tanpaKode} terjual tanpa kode` : 'varian tanpa kode'} · dipakai juga untuk kode yang kosong</span>` +
+      `<input type="number" min="0" inputmode="numeric" class="input-hpp-lainnya" value="${r.hpp ?? ''}" placeholder="Isi HPP"` +
+      ` data-id="${id}" data-nama="${escapeHtml(r.nama_produk || '')}" data-awal="${r.hpp ?? ''}" aria-label="HPP lainnya"${akunBacaSaja ? ' disabled' : ''}></label>`;
+    ket = 'Ketik HPP tiap kode, lalu Enter. Kode yang dikosongkan memakai HPP "Lainnya".';
+  }
   const panel = `<tr class="baris-panel-kode" data-panel-kode="${id}"${buka ? '' : ' hidden'}><td colspan="7" data-label="">` +
-    `<div class="panel-kode"><p class="keterangan-kode">Ketik HPP tiap kode, lalu Enter. Kode yang dikosongkan memakai HPP "Lainnya".</p>` +
+    `<div class="panel-kode"><p class="keterangan-kode">${escapeHtml(ket)}</p>` +
     `<div class="daftar-kode">${kartu}${lainnya}</div></div></td></tr>`;
   return { tombol, panel };
 }
@@ -1403,17 +1444,18 @@ async function simpanHppKode(input) {
   hppKode.kode = hppKode.kode.filter((r) => !(r.id_produk === idProduk && r.kode === kode));
   if (!kosong) hppKode.kode.push({ id_produk: idProduk, kode, hpp: nilai });
   kartu.classList.toggle('terisi', !kosong);
-  status.textContent = kosong ? 'Pakai HPP umum' : '✓ Tersimpan';
+  status.textContent = kosong ? (jenisMulti(idProduk) ? 'Dihapus' : 'Pakai HPP umum') : '✓ Tersimpan';
   statusKode.set(`${idProduk}|${kode}`, { teks: status.textContent, sampai: Date.now() + 5000 });
   status.className = 'kode-status ok';
-  const semua = input.closest('.panel-kode').querySelectorAll('.input-hpp-kode');
+  const semua = input.closest('.panel-kode').querySelectorAll('.input-hpp-kode[data-wajib="1"]');
   const diisi = [...semua].filter((i) => i.dataset.awal !== '').length;
   const tombol = isiTabelHpp.querySelector(`[data-buka-kode="${CSS.escape(idProduk)}"]`);
   if (tombol) {
-    tombol.querySelector('[data-jumlah-kode]').textContent = teksJumlahKode(diisi, semua.length);
+    tombol.querySelector('[data-jumlah-kode]').textContent = teksJumlahKode(diisi, semua.length, jenisMulti(idProduk) ? 'jenis' : 'kode');
     tombol.classList.toggle('lengkap', diisi === semua.length);
     const baris = tombol.closest('tr');
-    baris.classList.toggle('baris-peringatan', !diisi && !baris.querySelector('.input-hpp-tabel'));
+    // Listing multi jenis: belum lengkap selama ada jenis wajib yang kosong; lainnya: tidak ada HPP sama sekali.
+    baris.classList.toggle('baris-peringatan', jenisMulti(idProduk) ? diisi < semua.length : !diisi && !baris.querySelector('.input-hpp-tabel'));
   }
   hitungUlangDanTampilkanUlang();
   clearTimeout(tundaMuatUlangHpp);
@@ -1609,9 +1651,10 @@ function produkIncomeSaatIni() {
     // Server hanya memakai harga/rasio kalau pcs ≥ 3; perHari dipakai untuk batas pesanan
     // iklan yang dibayar (analisisIklan.js: batasDibayarKampanye).
     hasil[id] = { harga: t.hargaCair / t.pcsCair, rasio: t.penghasilanCair / t.hargaCair, pcs: t.pcsCair, perHari: {} };
-    // Listing dengan HPP per kode barang: HPP rata-rata dari baris yang sama dengan harga (campuran kode
-    // yang benar-benar terjual). Hanya kalau semua baris punya HPP; selain itu server memakai HPP produk.
-    if (adaHppKode(id) && t.pcsHppCair === t.pcsCair) hasil[id].hpp = t.hppCair / t.pcsCair;
+    // HPP rata-rata dari baris yang sama dengan harga (campuran kode/jenis yang benar-benar terjual; produk biasa
+    // = HPP produk). Hanya kalau semua baris punya HPP; selain itu server memakai petaHppUntukIklan (listing
+    // multi jenis: rata-rata jenis, atau kosong → "Isi HPP").
+    if ((adaHppKode(id) || jenisMulti(id)) && t.pcsHppCair === t.pcsCair) hasil[id].hpp = t.hppCair / t.pcsCair;
   }
   for (const it of sumberIklan().items) {
     if (it.dikembalikan || it.perkiraan || !hasil[it.idProduk]) continue;
@@ -1752,7 +1795,8 @@ const formatRoas = (n) => (n === null || n === undefined || !Number.isFinite(n) 
 function renderIklan() {
   renderMingguan();
   renderKeputusan();
-  renderTugas();
+  renderDashboard();
+  renderSaranIklan();
   renderRingkasanIklan(dataIklan.ringkasan);
   renderTabelIklan();
 }
@@ -1823,6 +1867,10 @@ function untungTokoPerMinggu() {
     }
   }
   if (dataIklan && dataIklan.rentangData) { iklanMulai = dataIklan.rentangData.dari; iklanSelesai = dataIklan.rentangData.sampai; }
+  // Biaya iklan toko per hari tersimpan: minggu lengkap hanya kalau ketujuh harinya ada (awal data iklan atau
+  // sinkron bolong = biaya tidak diketahui, bukan Rp 0; audit 23/11).
+  const biayaHarianToko = dataIklan && dataIklan.biayaTokoHarian && Object.keys(dataIklan.biayaTokoHarian).length ? dataIklan.biayaTokoHarian : null;
+  const iklanTujuhHari = (mulai) => !biayaHarianToko || [0, 1, 2, 3, 4, 5, 6].every((i) => Number.isFinite(biayaHarianToko[geserHari(mulai, i)]));
   const batasLengkap = geserHari(hariIniWib(), -JEDA_LENGKAP_HARI);
   // Minggu yang terpotong awal data (periode halaman, atau pesanan tersimpan paling awal) tidak lengkap.
   const awalData = [tanggalDataMulaiSaatIni(), minPesanan].filter(Boolean).sort().pop() || minRilis;
@@ -1833,7 +1881,7 @@ function untungTokoPerMinggu() {
     // No order rows is not proof of zero sales: coverage has not been established.
     const untungKotor = t.adaIncome ? t.untungDiketahui + (t.penghasilan - t.penghasilanDiketahui) * marginDiketahui + (t.saldoRetur || 0) : null;
     const lengkap = !!t.adaIncome && t.mulai >= awalData && selesai <= batasLengkap;
-    const iklanLengkap = !!dataIklan && t.mulai >= (iklanMulai || '9999') && selesai <= (iklanSelesai || '');
+    const iklanLengkap = !!dataIklan && t.mulai >= (iklanMulai || '9999') && selesai <= (iklanSelesai || '') && iklanTujuhHari(t.mulai);
     // Rasio atribusi, bukan bukti tambahan penjualan. Penyebut & pembilang berbeda
     // (pesanan batal, waktu atribusi, produk lain), sehingga bisa melebihi 100%.
     const klaimIklan = t.pcs > 0 && dataIklan ? t.pcsIklan / t.pcs : null;
@@ -1996,17 +2044,6 @@ function renderRingkasanIklan(r) {
     catatan.classList.add('catatan-default');
   }
 
-  // Widget "Analisis Iklan" di Dashboard: biaya iklan sekarang, untung toko minggu lalu, perlu diubah.
-  const kep = keputusanBerjalan();
-  const perluTindakan = kep.baris.filter((b) => PERLU_TINDAKAN.has(b.keputusan)).length;
-  document.getElementById('widgetIklanBiaya').textContent = kep.modalSekarang > 0 ? formatRupiahRingkas(kep.modalSekarang) : formatRupiah(r.totalBiaya);
-  const ketBiaya = document.getElementById('widgetIklanIsi');
-  ketBiaya.textContent = kep.modalSekarang > 0 ? `per hari, ${kep.baris.length} iklan` : 'total periode data iklan';
-  const elPerlu = document.getElementById('widgetIklanRugi');
-  elPerlu.textContent = `${perluTindakan} dari ${kep.baris.length}`;
-  elPerlu.classList.toggle('perlu', perluTindakan > 0);
-  document.getElementById('widgetIklanKosong').classList.add('tersembunyi');
-  ketBiaya.classList.remove('tersembunyi');
 }
 
 // Nilai yang belum bisa dihitung (null) selalu di bawah, apa pun arah urutnya.
@@ -2161,6 +2198,9 @@ function barisRincianIklan(p, kampanyePerProduk, colspan) {
 //   'isi-hpp' / 'toko' : belum bisa dinilai / iklan level toko.
 // Angka API memakai p.penilaian (jendela matang); CSV memakai p.berjalan (agregat).
 const bulatkanModal = (rp) => Math.max(0, Math.round(rp / 5000) * 5000);
+// Tambah modal: ×1.2 dibulatkan, tapi selalu naik minimal ke kelipatan Rp 5.000 berikutnya
+// (10 rb × 1.2 = 12 rb dulu dibulatkan balik ke 10 rb → "Naikkan 10 rb → 10 rb"; audit 23/11).
+const modalDitambah = (modal) => Math.max(bulatkanModal(modal * LANGKAH_MODAL), Math.floor(modal / 5000) * 5000 + 5000);
 const bulatkanTargetBawah = (n) => Math.floor(n * 10 + 1e-9) / 10; // 10,78 → 10,7: tidak lewat batas
 const LANGKAH_TARGET = 1.2;       // naik 20% per langkah (FAQ GMV Max Shopee: ≤ 20% sekali ubah)
 const LANGKAH_MODAL = 1.2;        // tambah modal 20% per langkah (percobaan toko, bukan aturan Shopee)
@@ -2305,7 +2345,7 @@ function keputusanBerjalan() {
     else if (p.aksi === 'untung') {
       pakai = pemakaianModal(p.idProduk, modal);
       const habis = pakai !== null && pakai >= MODAL_HABIS;
-      if (habis && !tokoTurun) { keputusan = 'tambah'; modalBaru = bulatkanModal(modal * LANGKAH_MODAL); }
+      if (habis && !tokoTurun) { keputusan = 'tambah'; modalBaru = modalDitambah(modal); }
       else if (habis) alasan = 'toko-turun';
       else if (pakai !== null && target !== null && !modeAuto && p.roasImpas > 0 && m.roasLangsung >= RUANG_TUMBUH * p.roasImpas) {
         // Untung, tapi modal jarang habis: targetnya yang menahan tayang. Turunkan 15% supaya tumbuh
@@ -2386,7 +2426,7 @@ function bannerDataBelumLengkap(info) {
     alasan.map((t) => `<span>${t}</span>`).join('') + tombol + '</div>';
 }
 
-// Kotak HPP kosong (langkah "Isi HPP" di Dashboard, baris kuning di tabel Data dan tab HPP):
+// Kotak HPP kosong (baris kuning di tabel Data dan tab HPP):
 // input[data-hpp-id] + tombol [data-simpan-hpp] di sebelahnya; Simpan atau Enter. Setelah data
 // dimuat ulang, produk itu pindah dari daftar "belum diisi".
 async function simpanHppLangkah(input) {
@@ -2394,7 +2434,8 @@ async function simpanHppLangkah(input) {
   const tombol = input.parentElement.querySelector('[data-simpan-hpp]');
   tombol.disabled = true; input.disabled = true;
   tombol.textContent = 'Menyimpan...';
-  await simpanHpp(input.dataset.hppId, input.dataset.hppNama, input.value);
+  if (input.dataset.hppJenis) await simpanHppJenis(input.dataset.hppId, input.dataset.hppJenis, input.value);
+  else await simpanHpp(input.dataset.hppId, input.dataset.hppNama, input.value);
   tombol.disabled = false; input.disabled = false;
   tombol.textContent = 'Simpan';
 }
@@ -2404,6 +2445,33 @@ document.addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.matches && e.target.matches('input[data-hpp-id]')) simpanHppLangkah(e.target);
+});
+
+// HPP satu jenis listing multi jenis dari kotak isi cepat (baris kuning di tabel Data), lalu muat ulang semuanya.
+async function simpanHppJenis(idProduk, kunci, nilaiMentah) {
+  const nilai = Number(nilaiMentah);
+  if (!Number.isFinite(nilai) || nilai < 0) { alert('Isi HPP dengan angka yang benar (tidak boleh minus).'); return; }
+  try {
+    await apiFetch(`/api/hpp-kode/${encodeURIComponent(idProduk)}/${encodeURIComponent(kunci)}`, { method: 'PUT', body: JSON.stringify({ hpp: nilai }) });
+    await muatDaftarHpp();
+    hitungUlangDanTampilkanUlang();
+    muatDataPenjualanIklan();
+  } catch (err) { alert(err.message); }
+}
+
+// Listing multi jenis di halaman Stok: HPP diisi per jenis di tab HPP (satu kotak per produk tidak bisa).
+document.addEventListener('click', (e) => {
+  const tombol = e.target.closest('[data-ke-hpp-produk]');
+  if (!tombol) return;
+  bukaHalaman('halamanKalkulator');
+  const tab = document.querySelector('.pill-filter[data-subtab="subHpp"]');
+  if (tab) tab.click();
+  const semua = document.querySelector('.pill-filter[data-filter-hpp="semua"]');
+  if (semua) semua.click();
+  kodeTerbuka.add(tombol.dataset.keHppProduk);
+  inputCariHpp.value = tombol.dataset.keHppProduk;
+  renderTabelHpp();
+  window.scrollTo(0, 0);
 });
 
 // Tombol "Isi HPP" di banner: buka Kalkulator Margin → tab HPP → filter "Belum Diisi".
@@ -2860,50 +2928,9 @@ document.querySelectorAll('#tabelIklan .th-urut').forEach((th) => {
 });
 perbaruiIndikatorUrutHeader('#tabelIklan', sortKolomIklan, sortArahIklan);
 
-// ====== Tugas Minggu Ini (Dashboard) ======
-// Untuk orang tua: untung toko setelah iklan di atas, lalu satu kartu per iklan yang perlu diubah
-// di Seller Centre (dari keputusanBerjalan), iklan yang baru diubah (tunggu tanggal cek), dan hasil
-// perubahan sebelumnya. Perubahan dikenali otomatis dari sinkron (iklan_riwayat_setelan), jadi
-// tidak ada yang perlu dicentang.
-
-// Untung toko per bulan (tanggal pesanan) setelah biaya iklan harian. Sama dengan kartu mingguan:
-// pesanan belum cair memakai perkiraan, produk tanpa HPP memakai margin produk lain bulan itu.
-// sampaiTanggal (opsional, 1–31): hanya tanggal 1 s/d itu di tiap bulan, supaya bulan berjalan dibanding
-// hari yang sama bulan lalu (user, 01/10), bukan dengan bulan lalu yang penuh.
-function untungTokoPerBulan(sampaiTanggal = 31) {
-  const sumber = sumberIklan();
-  if (!sumber) return null;
-  const bulan = new Map();
-  const ambil = (k) => { let t = bulan.get(k); if (!t) { t = { bulan: k, penghasilan: 0, penghasilanDiketahui: 0, untungDiketahui: 0, saldoRetur: 0, biayaIklan: 0, adaIncome: false }; bulan.set(k, t); } return t; };
-  const masuk = (iso) => Number(iso.slice(8, 10)) <= sampaiTanggal;
-  for (const it of sumber.items) {
-    const k = String(it.waktuPesanan || '').slice(0, 7);
-    if (!/^\d{4}-\d{2}$/.test(k) || !masuk(String(it.waktuPesanan))) continue;
-    const t = ambil(k);
-    t.adaIncome = true;
-    if (it.dikembalikan) { t.saldoRetur += it.totalPenghasilan || 0; continue; }
-    t.penghasilan += it.totalPenghasilan || 0;
-    if (it.hpp !== null && it.untung !== null && it.untung !== undefined) { t.penghasilanDiketahui += it.totalPenghasilan || 0; t.untungDiketahui += it.untung; }
-  }
-  let adaBiayaHarian = false;
-  if (dataIklan) {
-    for (const k of dataIklan.kampanye) {
-      if (!k.perHari) continue;
-      adaBiayaHarian = true;
-      for (const [iso, v] of Object.entries(k.perHari)) if (masuk(iso)) ambil(iso.slice(0, 7)).biayaIklan += v.biaya || 0;
-    }
-  }
-  for (const t of bulan.values()) {
-    const margin = t.penghasilanDiketahui ? t.untungDiketahui / t.penghasilanDiketahui : 0;
-    t.untungKotor = t.adaIncome ? t.untungDiketahui + (t.penghasilan - t.penghasilanDiketahui) * margin + t.saldoRetur : null;
-    t.untungSetelahIklan = t.untungKotor === null || !adaBiayaHarian ? null : t.untungKotor - t.biayaIklan;
-  }
-  return bulan;
-}
-
 // Hari ramai (user, 30/09; EvaluasiIklan.hariRamai): penghasilan hari itu > 1,8 × median harian 28 hari
 // terakhir (9.9, tanggal 25, 15, 17 Agustus, ...). Satu hari promo bisa membuat minggu kelihatan naik/turun
-// jutaan, jadi perbandingan minggu di Dashboard memakai rata-rata per hari dari hari biasa saja.
+// jutaan, jadi perbandingan minggu di kartu Untung toko per minggu memakai rata-rata per hari dari hari biasa saja.
 // Juga dipakai aturan 4 minggu (n = 4): pembandingnya median seluruh 8 minggu itu.
 // Hasil (per hari biasa): { a, b, iklanA, iklanB, selisih (b − a), ramai: [iso] } atau null kalau biaya
 // iklan harian tidak ada.
@@ -2950,140 +2977,220 @@ function bandingMingguBiasa(items, kampanye, mulaiA, mulaiB, n = 1) {
   return { a: a.untung, b: b.untung, iklanA: a.iklan, iklanB: b.iklan, selisih: b.untung - a.untung, ramai: semua };
 }
 
-// Baris "naik/turun dari minggu sebelumnya" di bawah angka untung Dashboard.
-function barisSelisihMinggu(sebelum, akhir) {
-  if (!sebelum || geserHari(sebelum.mulai, 7) !== akhir.mulai) return '';
-  const banding = dataIklan && sumberIklan() ? bandingMingguBiasa(sumberIklan().items, dataIklan.kampanye, sebelum.mulai, akhir.mulai) : null;
-  if (!banding) {
-    const selisih = akhir.untungSetelahIklan - sebelum.untungSetelahIklan;
-    return `<div class="tugas-selisih ${selisih >= 0 ? 'untung-positif' : 'untung-negatif'}">${selisih >= 0 ? 'Naik' : 'Turun'} ${formatRupiahRingkas(Math.abs(selisih))} dari minggu sebelumnya</div>`;
+// ====== Dashboard ======
+// Satu layar untuk melihat keadaan toko (user, 23/11: tanpa daftar tugas): untung bersih (setelah
+// modal dan iklan) dengan rinciannya, tiga angka dengan perbandingan periode sebelumnya, satu grafik
+// harian, produk paling untung. Langkah per iklan ada di Analisis Iklan; stok di halaman Stok.
+// Angka: RingkasanToko (ringkasanToko.js); periode sampai kemarin (hari ini belum selesai).
+let periodeDash = (() => { try { return localStorage.getItem('periodeDash') || '30'; } catch (_) { return '30'; } })();
+let dashGrafik = null; // { harian, adaIklan, ramai } periode yang sedang tampil, untuk gambar ulang saat lebar berubah
+
+// Biaya iklan per hari untuk seluruh toko: total toko dari Shopee Ads, kalau tidak ada jumlah per kampanye.
+function biayaIklanHarianToko() {
+  if (!dataIklan) return null;
+  if (dataIklan.biayaTokoHarian && Object.keys(dataIklan.biayaTokoHarian).length) return dataIklan.biayaTokoHarian;
+  const hasil = {};
+  let ada = false;
+  for (const k of dataIklan.kampanye || []) {
+    if (!k.perHari) continue;
+    for (const [d, v] of Object.entries(k.perHari)) { hasil[d] = (hasil[d] || 0) + (v.biaya || 0); ada = true; }
   }
-  const naik = banding.selisih >= 0, ada = banding.ramai.length > 0;
-  const arah = ada ? `Hari biasa: ${naik ? 'naik' : 'turun'}` : naik ? 'Naik' : 'Turun';
-  return `<div class="tugas-selisih ${naik ? 'untung-positif' : 'untung-negatif'}">${arah} ${formatRupiahRingkas(Math.abs(banding.selisih))}/hari dari minggu sebelumnya</div>` +
-    (ada ? `<small class="keterangan">Hari ramai tidak dihitung: ${banding.ramai.map(tanggalSingkat).join(', ')}.</small>` : '');
+  return ada ? hasil : null;
 }
 
-// Angka untung "menghitung naik" sekali (±0,7 detik) saat pertama tampil. Tidak dijalankan kalau
-// perangkat meminta "kurangi gerakan"; angka akhir selalu sama dengan formatRupiah(nilai).
-let sudahHitungNaik = false;
-function hitungNaik(el, nilai) {
-  if (!el || sudahHitungNaik || typeof window === 'undefined' || !window.matchMedia ||
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  sudahHitungNaik = true;
-  const mulai = performance.now(), lama = 700;
-  const langkah = (t) => {
-    const k = Math.min(1, (t - mulai) / lama), e = 1 - Math.pow(1 - k, 3);
-    el.textContent = formatRupiah(k < 1 ? Math.round(nilai * e) : nilai);
-    if (k < 1) requestAnimationFrame(langkah);
-  };
-  requestAnimationFrame(langkah);
+// "17–23 Nov", "28 Okt – 3 Nov".
+function rentangDash({ dari, sampai }) {
+  const tgl = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
+  if (dari === sampai) return tgl(sampai);
+  return dari.slice(0, 7) === sampai.slice(0, 7) ? `${Number(dari.slice(8, 10))}–${tgl(sampai)}` : `${tgl(dari)} – ${tgl(sampai)}`;
 }
 
-function renderTugas() {
-  const untungEl = document.getElementById('tugasUntung');
-  const daftarEl = document.getElementById('tugasDaftar');
-  const lainEl = document.getElementById('tugasLain');
-  const hasilEl = document.getElementById('tugasHasil');
-  document.getElementById('tugasTanggal').textContent = formatTanggalPendek(hariIniWib());
+// Pill naik/turun. netral = abu (biaya iklan naik belum tentu buruk). panjang = "dari <periode>".
+function selisihDash(baru, lama, { netral = false, rupiah = false, panjang = '' } = {}) {
+  if (lama === null || lama === undefined || !Number.isFinite(lama) || !Number.isFinite(baru)) return '';
+  const beda = baru - lama, naik = beda >= 0;
+  const persen = lama > 0 ? Math.round(Math.abs(beda) / lama * 100) : null;
+  if (Math.abs(beda) < 0.5 || (!rupiah && persen === 0)) return `<span class="selisih-dash netral">Sama${panjang ? ` dengan ${panjang}` : ''}</span>`;
+  const angka = rupiah ? formatRupiahRingkas(Math.abs(beda)) + (persen !== null ? ` (${persen}%)` : '')
+    : persen !== null ? `${persen}%` : Math.abs(Math.round(beda)).toLocaleString('id-ID');
+  const kelas = netral ? 'netral' : naik ? 'untung-positif' : 'untung-negatif';
+  return `<span class="selisih-dash ${kelas} ${naik ? 'naik' : 'turun'}">${naik ? 'Naik' : 'Turun'} ${angka}${panjang ? ` dari ${panjang}` : ''}</span>`;
+}
 
-  // 1. Untung toko: minggu lengkap terakhir + bulan ini vs hari yang sama bulan lalu (sampai kemarin).
-  const mingguan = untungTokoPerMinggu();
-  const lengkap = mingguan ? mingguan.minggu.filter((t) => t.lengkap && t.iklanLengkap && t.untungSetelahIklan !== null) : [];
-  const hariIni = hariIniWib(), sampaiTgl = Number(hariIni.slice(8, 10)) - 1; // 0 pada tanggal 1: baris bulan disembunyikan
-  const perBulan = sampaiTgl >= 1 ? untungTokoPerBulan(sampaiTgl) : null;
-  if (lengkap.length) {
-    const akhir = lengkap[lengkap.length - 1], sebelum = lengkap[lengkap.length - 2];
-    const bulanIni = hariIni.slice(0, 7);
-    const akhirBulanLalu = geserHari(`${bulanIni}-01`, -1), bulanLalu = akhirBulanLalu.slice(0, 7);
-    const namaBulan = (k) => new Date(`${k}-01T00:00:00`).toLocaleDateString('id-ID', { month: 'short' });
-    const rentang = (k, n) => `${n > 1 ? '1–' : ''}${n} ${namaBulan(k)}`;
-    const bIni = perBulan && perBulan.get(bulanIni), bLalu = perBulan && perBulan.get(bulanLalu);
-    const baris = bIni && bIni.untungSetelahIklan !== null
-      ? `<div class="tugas-bulan">${rentang(bulanIni, sampaiTgl)}: <strong>${formatRupiahRingkas(bIni.untungSetelahIklan)}</strong>` +
-        (bLalu && bLalu.untungSetelahIklan !== null ? ` · ${rentang(bulanLalu, Math.min(sampaiTgl, Number(akhirBulanLalu.slice(8, 10))))}: ${formatRupiahRingkas(bLalu.untungSetelahIklan)}` : '') + '</div>'
-      : '';
-    untungEl.innerHTML = `<div class="label-ringkasan">Untung toko ${labelMinggu(akhir.mulai)}–${labelMinggu(akhir.selesai)}, setelah iklan</div>
-      <div class="angka-ringkasan${akhir.untungSetelahIklan < 0 ? ' angka-negatif' : ''}" id="angkaUntungTugas">${formatRupiah(akhir.untungSetelahIklan)}</div>
-      ${barisSelisihMinggu(sebelum, akhir)}
-      ${baris}<small class="keterangan">Perkiraan. Belum termasuk biaya operasional.</small>`;
-    untungEl.removeAttribute('aria-busy');
-    hitungNaik(document.getElementById('angkaUntungTugas'), akhir.untungSetelahIklan);
-  } else {
-    untungEl.innerHTML = '<div class="keterangan">Untung toko muncul setelah data penjualan dan iklan masuk.</div>';
-    untungEl.removeAttribute('aria-busy');
-  }
-
-  // 2. Langkah bernomor untuk orang tua: satu hal per langkah, urut dari yang paling perlu.
-  if (!dataIklan) { daftarEl.innerHTML = '<p class="keterangan">Memuat data iklan...</p>'; lainEl.innerHTML = ''; hasilEl.innerHTML = ''; return; }
-  const kep = keputusanBerjalan();
-  const langkah = [];
-
-  // a. Isi HPP: iklan tanpa HPP + produk terlaris tanpa HPP yang menahan saran iklan.
-  const info = kep.dataBelumLengkap;
-  const tanpaHpp = new Map(); // idProduk → nama
-  for (const b of kep.baris.filter((b) => b.keputusan === 'isi-hpp')) tanpaHpp.set(b.p.idProduk, b.p.namaProduk);
-  if (info && info.dasar && info.dasar.alasan === 'hpp') {
-    for (const t of info.dasar.produkTanpaHpp) if (!tanpaHpp.has(t.idProduk)) tanpaHpp.set(t.idProduk, t.namaProduk || t.idProduk);
-  }
-  if (tanpaHpp.size) {
-    const MAKS_ISI = 5;
-    const daftar = [...tanpaHpp];
-    const baris = daftar.slice(0, MAKS_ISI).map(([id, nama]) => `<li class="isi-hpp-baris"><span>${escapeHtml(namaRapi(nama, 40))}</span>` +
-      (akunBacaSaja ? '' : `<span class="isi-hpp-kotak"><span class="prefix">Rp</span><input type="number" inputmode="numeric" min="0" step="500" placeholder="harga modal" aria-label="Harga modal ${escapeHtml(nama)}" data-hpp-id="${escapeHtml(id)}" data-hpp-nama="${escapeHtml(nama)}"><button type="button" class="tombol tombol-utama" data-simpan-hpp>Simpan</button></span>`) +
-      '</li>').join('');
-    const lagi = daftar.length > MAKS_ISI ? `<li class="langkah-lagi">+ ${daftar.length - MAKS_ISI} produk lagi</li>` : '';
-    langkah.push({ warna: 'kuning', judul: 'Isi HPP (harga modal)', isi: `<ul class="langkah-daftar daftar-isi-hpp">${baris}${lagi}</ul>` +
-      '<button type="button" class="tombol tombol-kecil tombol-langkah-kedua" data-ke-hpp>Buka daftar HPP</button>' +
-      `<small class="langkah-ket">Isi harga modal per pcs, lalu tekan Simpan.${info ? ' Setelah itu saran iklan muncul lagi.' : ''}</small>` });
-  } else if (info) {
-    langkah.push({ warna: 'abu', judul: 'Tunggu data dari Shopee', isi: '<small class="langkah-ket">Tidak perlu apa-apa. Cek lagi besok.</small>' });
-  }
-
-  // b. Perpanjang periode iklan yang segera berakhir (paling dekat dulu).
-  const perpanjang = kep.baris.filter((b) => b.berakhir && !['jeda', 'ganti'].includes(b.keputusan)).sort((a, b) => a.berakhir.localeCompare(b.berakhir));
-  if (perpanjang.length) {
-    langkah.push({ warna: 'oranye', judul: 'Ubah Periode iklan jadi Tidak Terbatas', isi:
-      '<ul class="langkah-daftar">' + perpanjang.map((b) => `<li><span>${escapeHtml(namaRapi(b.p.namaProduk, 40))}</span><strong>sebelum ${tanggalSingkat(b.berakhir)}</strong></li>`).join('') + '</ul>' +
-      '<small class="langkah-ket">Ubah iklan yang sama. Jangan buat iklan baru.</small>' });
-  }
-
-  // c. Perubahan target/modal: satu langkah per iklan.
-  for (const b of kep.baris.filter((b) => PERLU_TINDAKAN.has(b.keputusan) && b.keputusan !== 'isi-hpp')) {
-    if (b.keputusan === 'ganti') {
-      langkah.push({ ubah: true, warna: 'merah', judul: 'Ganti iklan', isi: langkahGanti(b) });
-      continue;
+function renderDashboard() {
+  document.querySelectorAll('[data-periode-dash]').forEach((b) => b.classList.toggle('aktif', b.dataset.periodeDash === periodeDash));
+  const untungEl = document.getElementById('dashUntung');
+  const sumber = sumberIklan();
+  if (!sumber) {
+    if (statusSinkronTerakhir) {
+      untungEl.innerHTML = '<div class="keterangan">Angka toko muncul setelah data penjualan masuk.</div>';
+      untungEl.removeAttribute('aria-busy');
     }
-    const [, pill] = labelKeputusan(b);
-    langkah.push({ ubah: true, warna: pill.replace('pill-', ''), judul: kalimatKeputusan(b), isi:
-      `<div class="langkah-produk">${escapeHtml(namaRapi(b.p.namaProduk, 40))}</div>` +
-      (alasanTugas(b) ? `<small class="langkah-ket">${escapeHtml(alasanTugas(b))}</small>` : '') });
+    return;
   }
+  const per = RingkasanToko.periodeDashboard(periodeDash, hariIniWib());
+  const biaya = biayaIklanHarianToko();
+  const r = RingkasanToko.ringkasToko(sumber.items, biaya, per.dari, per.sampai);
+  const lalu = RingkasanToko.ringkasToko(sumber.items, biaya, per.pembanding.dari, per.pembanding.sampai);
+  const adaLalu = lalu.adaPesanan;
+  const banding = (f) => (adaLalu ? lalu[f] : null);
+  const teksLalu = rentangDash(per.pembanding);
+  document.getElementById('dashRentang').textContent = `${rentangDash(per)}, sampai kemarin. Dibanding ${teksLalu}.`;
 
-  // d. Stok: beli lagi yang hampir habis, turunkan harga yang tidak laku (halaman Stok).
-  langkah.push(...langkahStok());
+  // 1. Untung bersih + rinciannya: dana dari Shopee − modal barang − biaya iklan.
+  const untung = r.adaIklan ? r.untungBersih : r.untungKotor;
+  // Untung bersih & biaya iklan hanya dibanding kalau biaya iklan KEDUA periode lengkap: hari tanpa data iklan
+  // dihitung Rp 0, jadi periode yang bolong tampak jauh lebih untung (audit 23/11).
+  const iklanSebanding = r.adaIklan && lalu.adaIklan && !r.hariTanpaIklan && !lalu.hariTanpaIklan;
+  const untungLalu = !adaLalu ? null : r.adaIklan ? (iklanSebanding ? lalu.untungBersih : null) : lalu.untungKotor;
+  const baris = [['Dana dari Shopee', r.danaShopee], ['Modal barang (HPP)', -r.modal]];
+  if (r.adaIklan) baris.push(['Biaya iklan', -r.biayaIklan]);
+  untungEl.innerHTML = `<div class="label-ringkasan">${r.adaIklan ? 'Untung bersih' : 'Untung penjualan (iklan belum dihitung)'}</div>
+    <div class="angka-ringkasan${untung < 0 ? ' angka-negatif' : ''}">${r.adaPerkiraan ? '<span class="tanda-kira" title="Sebagian dana belum cair">≈</span>' : ''}${escapeHtml(formatRupiah(untung))}</div>
+    ${selisihDash(untung, untungLalu, { rupiah: true, panjang: teksLalu })}
+    <div class="untung-per-hari">Rata-rata <strong>${escapeHtml(formatRupiahRingkas(untung / r.harian.length))}</strong> per hari</div>
+    <dl class="rincian-untung">${baris.map(([k, v]) => `<div><dt>${k}</dt><dd>${v < 0 ? '− ' : ''}${escapeHtml(formatRupiah(Math.abs(v)))}</dd></div>`).join('')}</dl>
+    <small class="keterangan">Belum termasuk biaya operasional.</small>`;
+  untungEl.removeAttribute('aria-busy');
 
-  daftarEl.innerHTML = langkah.length
-    ? langkah.map((l, i) => `<div class="tugas-langkah langkah-${l.warna}"><div class="langkah-kepala"><span class="langkah">${i + 1}</span><span class="langkah-judul">${escapeHtml(l.judul)}</span></div>${l.isi}</div>`).join('')
-    : '<p class="tugas-judul">Tidak ada tugas minggu ini.</p>';
+  // 2. Tiga angka.
+  const kpi = (id, label, angka, selisih, ket) => {
+    document.getElementById(id).innerHTML = `<span class="kpi-label">${label}</span><span class="kpi-baris"><span class="kpi-angka">${escapeHtml(angka)}</span>${selisih}</span><span class="kpi-ket">${escapeHtml(ket)}</span>`;
+  };
+  kpi('dashOmzet', 'Penjualan', formatRupiahRingkas(r.omzet), selisihDash(r.omzet, banding('omzet')), 'Harga jual barang terjual');
+  if (r.adaIklan) {
+    kpi('dashIklan', 'Biaya iklan', formatRupiahRingkas(r.biayaIklan), selisihDash(r.biayaIklan, adaLalu && iklanSebanding ? lalu.biayaIklan : null, { netral: true }),
+      r.porsiIklan !== null ? `${formatPersen(r.porsiIklan * 100)} dari penjualan` : 'Semua iklan');
+  } else {
+    kpi('dashIklan', 'Biaya iklan', '-', '', dataIklan ? 'Belum ada biaya iklan harian' : 'Memuat data iklan...');
+  }
+  kpi('dashPesanan', 'Pesanan', r.pesanan.toLocaleString('id-ID'), selisihDash(r.pesanan, banding('pesanan')), `${teksPcs(r.pcs)} terjual`);
 
-  // 3. Satu kalimat untuk iklan lain (tanpa daftar panjang).
-  const dicoba = kep.baris.filter((b) => b.bisaDiubahLagi && b.alasan === 'baru-diubah');
-  const cekLagi = dicoba.map((b) => b.bisaDiubahLagi).sort().pop();
-  lainEl.innerHTML = kep.baris.some((b) => !PERLU_TINDAKAN.has(b.keputusan) && b.keputusan !== 'toko')
-    ? `<p class="tugas-lain">Target dan modal ${langkah.some((l) => l.ubah) ? 'iklan lain' : 'semua iklan'}: <strong>jangan diubah</strong>${cekLagi ? ` sampai ${tanggalSingkat(cekLagi)}` : ' dulu'}.</p>`
-    : '';
+  // 3. Catatan sekali di bawah angka (bukan per angka): perkiraan, HPP kosong, biaya iklan belum masuk, hari ramai.
+  const payout = {};
+  for (const it of sumber.items) {
+    if (it.dikembalikan) continue;
+    const d = String(it.waktuPesanan || '').slice(0, 10);
+    payout[d] = (payout[d] || 0) + (it.totalPenghasilan || 0);
+  }
+  const ramai = [...EvaluasiIklan.hariRamai(payout, per.dari, per.sampai),
+    ...(adaLalu ? EvaluasiIklan.hariRamai(payout, per.pembanding.dari, per.pembanding.sampai) : [])].sort();
+  const catatan = [];
+  if (r.adaPerkiraan) catatan.push('≈ Sebagian dana belum cair, jadi masih perkiraan.');
+  if (r.bagianTanpaHpp >= 0.999) catatan.push('Belum ada HPP untuk barang yang terjual, jadi untungnya belum bisa dihitung.');
+  else if (r.bagianTanpaHpp >= 0.05) catatan.push(`${teksPcs(r.pcsTanpaHpp)} terjual belum ada HPP. Untungnya diperkirakan dari produk lain.`);
+  if (r.hariTanpaIklan) catatan.push(`Biaya iklan ${r.hariTanpaIklan} hari belum masuk.`);
+  else if (adaLalu && r.adaIklan && !iklanSebanding) catatan.push('Untung bersih tidak dibanding: biaya iklan periode lalu belum lengkap.');
+  if (ramai.length) catatan.push(`Ada ${ramai.length > 3 ? `${ramai.length} hari ramai promo` : `hari ramai promo (${ramai.map(tanggalSingkat).join(', ')})`}, jadi perbandingannya bisa lebih naik atau turun.`);
+  const elCatatan = document.getElementById('dashCatatan');
+  elCatatan.textContent = catatan.join(' ');
+  elCatatan.classList.toggle('tersembunyi', !catatan.length);
 
-  // Hasil perubahan (≤ 28 hari): satu baris per iklan yang dinilai, dengan untung iklan itu sendiri.
-  // Hasil "buruk" sudah menjadi langkah di atas.
-  const teksHasil = { baik: 'hasil bagus', 'belum-jelas': 'hasil belum jelas' };
-  const barisHasil = kep.baris.filter((b) => b.hasilIklan && b.hasilIklan.baru && teksHasil[b.hasilIklan.status] && !['kembalikan', 'tinjau'].includes(b.keputusan))
-    .map((b) => `<p class="tugas-lain">${escapeHtml(namaRapi(b.p.namaProduk, 32))}: <strong>${teksHasil[b.hasilIklan.status]}${PERLU_TINDAKAN.has(b.keputusan) ? '' : ', biarkan'}</strong>.</p>`);
-  hasilEl.innerHTML = barisHasil.join('');
-  renderSaranIklan();
+  // 4. Grafik harian.
+  dashGrafik = { harian: r.harian, adaIklan: r.adaIklan, ramai: new Set(ramai) };
+  gambarGrafikDashboard();
+
+  // 5. Produk paling untung (sebelum iklan; hanya produk yang penjualannya punya HPP).
+  const top = r.produk.filter((p) => p.untung > 0).slice(0, 5);
+  document.getElementById('produkDash').innerHTML = top.length
+    ? top.map((p) => `<li><span class="nama" title="${escapeHtml(p.nama)}">${escapeHtml(namaRapi(p.nama, 60))}</span>` +
+      `<span class="pcs">${teksPcs(p.pcs)}</span><strong>${escapeHtml(formatRupiahRingkas(p.untung))}</strong></li>`).join('')
+    : '<li class="kosong">Belum ada produk dengan HPP di periode ini.</li>';
+
+  // 6. Satu pintasan ke Analisis Iklan kalau ada iklan yang perlu diubah (langkahnya di sana).
+  const pintas = document.getElementById('dashPintasIklan');
+  const perlu = dataIklan && dariApi() ? keputusanBerjalan().baris.filter((b) => PERLU_TINDAKAN.has(b.keputusan)).length : 0;
+  pintas.classList.toggle('tersembunyi', !perlu);
+  if (perlu) pintas.innerHTML = `<span><strong>${perlu} iklan</strong> perlu diubah</span><span class="kpi-buka">Buka Analisis Iklan <svg class="ikon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></span>`;
 }
 
-// "Ganti iklan": matikan yang rugi, pasang penggantinya (langkah Dashboard dan kartu Analisis Iklan).
+document.querySelectorAll('[data-periode-dash]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    periodeDash = btn.dataset.periodeDash;
+    try { localStorage.setItem('periodeDash', periodeDash); } catch (_) { /* mode privat: cukup untuk sesi ini */ }
+    renderDashboard();
+  });
+});
+
+// Kolom = untung bersih per hari (hijau untung, merah rugi), garis = biaya iklan per hari. Satu sumbu Rp.
+function gambarGrafikDashboard() {
+  const area = document.getElementById('areaGrafikDash');
+  const tip = document.getElementById('tooltipDash');
+  if (!area || !dashGrafik) return;
+  const { harian: daftar, adaIklan, ramai } = dashGrafik;
+  tip.classList.add('tersembunyi');
+  const nilai = daftar.map((h) => (adaIklan ? h.untungBersih : h.untungKotor));
+  const iklan = adaIklan ? daftar.map((h) => h.biayaIklan) : [];
+  const lebar = Math.max(280, area.clientWidth || 600);
+  const sempit = lebar < 520;
+  const tinggi = sempit ? 220 : 260;
+  const kiri = 46, kanan = 6, atas = 20, bawah = 26;
+  const { bawah: yMin, atas: yMaks, tik } = skalaBulat(Math.min(0, ...nilai, ...iklan), Math.max(0, ...nilai, ...iklan), sempit ? 3 : 4);
+  const y = (v) => atas + (tinggi - atas - bawah) * (1 - (v - yMin) / (yMaks - yMin));
+  const langkahX = (lebar - kiri - kanan) / daftar.length;
+  const lebarBatang = Math.max(3, Math.min(28, langkahX * 0.62));
+  const x = (i) => kiri + langkahX * i + langkahX / 2;
+  const svg = svgEl('svg', { viewBox: `0 0 ${lebar} ${tinggi}`, width: lebar, height: tinggi, role: 'img',
+    'aria-label': `Untung bersih dan biaya iklan per hari, ${daftar[0].tanggal} sampai ${daftar[daftar.length - 1].tanggal}` });
+  for (const v of tik) {
+    svg.appendChild(svgEl('line', { x1: kiri, x2: lebar - kanan, y1: y(v), y2: y(v), class: v === 0 ? 'nol' : 'grid' }));
+    svg.appendChild(svgEl('text', { x: kiri - 8, y: y(v) + 4, 'text-anchor': 'end' }, v === 0 ? '0' : angkaGrafik(v)));
+  }
+  const silang = svgEl('line', { x1: 0, x2: 0, y1: atas - 6, y2: tinggi - bawah, class: 'silang', visibility: 'hidden' });
+  svg.appendChild(silang);
+  const kolom = daftar.map((h, i) => {
+    const p = svgEl('path', { d: jalurBatang(x(i) - lebarBatang / 2, lebarBatang, y(0), y(nilai[i])),
+      class: `kolom ${nilai[i] < 0 ? 'batang-rugi' : 'batang-untung'}${h.perkiraan ? ' perkiraan' : ''}` });
+    svg.appendChild(p);
+    return p;
+  });
+  if (adaIklan) svg.appendChild(svgEl('polyline', { points: iklan.map((v, i) => `${x(i)},${y(v)}`).join(' '), class: 'garis-iklan' }));
+  // Tanggal: tiap hari untuk 7 hari (selang sehari kalau sempit); selain itu tiap 7 hari, dihitung mundur dari kemarin.
+  const jarak = daftar.length <= 8 ? Math.ceil(48 / langkahX) : 7;
+  daftar.forEach((h, i) => {
+    if ((daftar.length - 1 - i) % jarak !== 0) return;
+    svg.appendChild(svgEl('text', { x: x(i), y: tinggi - 6, 'text-anchor': 'middle' }, tanggalSingkat(h.tanggal)));
+  });
+  const plot = area.parentElement;
+  const tampilkan = (i) => {
+    const h = daftar[i];
+    kolom.forEach((k, j) => k.classList.toggle('aktif', j === i));
+    silang.setAttribute('x1', x(i)); silang.setAttribute('x2', x(i)); silang.setAttribute('visibility', 'visible');
+    const b = [[adaIklan ? 'Untung bersih' : 'Untung', (h.perkiraan ? '≈ ' : '') + formatRupiah(nilai[i]), warnaCss(nilai[i] < 0 ? '--grafik-rugi' : '--grafik-untung')]];
+    if (adaIklan) b.push(['Biaya iklan', formatRupiah(h.biayaIklan), warnaCss('--grafik-iklan'), 'garis']);
+    b.push(['Penjualan', formatRupiah(h.omzet)], ['Pesanan', String(h.pesanan)]);
+    if (ramai.has(h.tanggal)) b.push(['Hari ramai promo', '']);
+    isiTooltipGrafik(tip, namaHari(h.tanggal), b);
+    letakkanTooltipGrafik(tip, plot, x(i), lebarBatang);
+  };
+  daftar.forEach((h, i) => {
+    const r = svgEl('rect', { x: kiri + langkahX * i, y: atas - 6, width: langkahX, height: tinggi - atas - bawah + 6, class: 'sentuh' });
+    r.addEventListener('pointerenter', () => tampilkan(i));
+    r.addEventListener('click', () => tampilkan(i));
+    svg.appendChild(r);
+  });
+  svg.addEventListener('pointerleave', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    tip.classList.add('tersembunyi'); silang.setAttribute('visibility', 'hidden'); kolom.forEach((k) => k.classList.remove('aktif'));
+  });
+  area.replaceChildren(svg);
+
+  const legenda = document.getElementById('legendaDash');
+  legenda.replaceChildren();
+  const kunci = (warna, teks, kelas = '') => {
+    const s = document.createElement('span'), i = document.createElement('i');
+    i.style.background = warnaCss(warna); i.className = kelas; s.append(i, document.createTextNode(teks)); legenda.appendChild(s);
+  };
+  kunci('--grafik-untung', adaIklan ? 'Untung bersih' : 'Untung (sebelum iklan)');
+  if (nilai.some((v) => v < 0)) kunci('--grafik-rugi', 'Rugi');
+  if (adaIklan) kunci('--grafik-iklan', 'Biaya iklan', 'garis');
+  if (daftar.some((h) => h.perkiraan)) kunci('--grafik-untung', 'Masih perkiraan', 'pudar');
+  isiTabelAngka(document.getElementById('tabelAngkaDash'),
+    ['Tanggal', adaIklan ? 'Untung bersih (Rp)' : 'Untung (Rp)', 'Biaya iklan (Rp)', 'Pesanan'],
+    daftar.map((h, i) => [tanggalSingkat(h.tanggal), (h.perkiraan ? '≈ ' : '') + angkaPenuh(nilai[i]), adaIklan ? angkaPenuh(h.biayaIklan) : '–', String(h.pesanan)]));
+}
+
+// "Ganti iklan": matikan yang rugi, pasang penggantinya (kartu Analisis Iklan).
 const buktiPengganti = (pg) => (pg.jenis === 'ulang' ? `dulu untung ${rupiahPendek(pg.untungIklan)} dari iklan.` : `laku ${pg.pcsA} pcs dalam 4 minggu tanpa iklan.`);
 // Mode iklan pengganti (user, 2026-09-28): produk yang dulu untung → GMV Max ROAS di target kampanye
 // ROAS-nya yang paling untung (paling tinggi batas Shopee kalau diketahui); belum pernah → Auto.
@@ -3131,7 +3238,7 @@ function langkahGanti(b) {
   '</div>';
 }
 
-// Saran iklan: dropdown kecil di Tugas Minggu Ini (saranIklan.js). Pilihan, bukan tugas.
+// Saran iklan: dropdown kecil di Analisis Iklan (saranIklan.js). Pilihan, bukan tugas.
 function renderSaranIklan() {
   const el = document.getElementById('saranIklan');
   if (!el) return;
@@ -3173,7 +3280,6 @@ const teksPcs = (n) => `${Number(n || 0).toLocaleString('id-ID')} pcs`;
 async function muatStok() {
   try { dataStok = await apiFetch('/api/stok'); } catch (err) { dataStok = { error: err.message }; }
   renderStok();
-  if (dataIklan) renderTugas(); // langkah Beli lagi / Turunkan harga di Dashboard
 }
 
 function renderStok() {
@@ -3298,11 +3404,9 @@ document.getElementById('tombolStokLagi').addEventListener('click', () => { bata
 
 // ====== Beli lagi + Cuci gudang (halaman Stok) ======
 // Dihitung di server (stokSaran.js, aturan di sana); di sini hanya tampilan, saringan dan halaman.
-// Dashboard memakai data yang sama untuk dua langkah pendek (langkahStok, paling banyak 3 produk).
 let batasBeliLagi = 10;
 let batasCuciGudang = 20;
 let saringCuci = 'semua';
-const MAKS_PRODUK_LANGKAH_STOK = 3;
 const SARING_CUCI = [
   ['semua', 'Semua', () => true],
   ['turun', 'Perlu turun harga', (p) => p.saran !== null && !p.sudahTurun],
@@ -3312,7 +3416,9 @@ const SARING_CUCI = [
 ];
 
 // Kotak isi HPP di dalam tabel (Simpan / Enter → simpanHppLangkah).
-const kotakHppTabel = (id, nama) => `<div class="sel-hpp-cepat"><input type="number" class="input-hpp-tabel-baru" inputmode="numeric" placeholder="Isi HPP" min="0" aria-label="Harga modal ${escapeHtml(nama)}" data-hpp-id="${escapeHtml(id)}" data-hpp-nama="${escapeHtml(nama)}"><button type="button" class="tombol tombol-mini" data-simpan-hpp>Simpan</button></div>`;
+const kotakHppTabel = (id, nama) => (jenisMulti(id)
+  ? `<button type="button" class="tombol tombol-mini" data-ke-hpp-produk="${escapeHtml(id)}">Isi per jenis</button>`
+  : `<div class="sel-hpp-cepat"><input type="number" class="input-hpp-tabel-baru" inputmode="numeric" placeholder="Isi HPP" min="0" aria-label="Harga modal ${escapeHtml(nama)}" data-hpp-id="${escapeHtml(id)}" data-hpp-nama="${escapeHtml(nama)}"><button type="button" class="tombol tombol-mini" data-simpan-hpp>Simpan</button></div>`);
 // Deretan angka ringkas di atas daftar: [label, nilai].
 const angkaSaranStok = (isi) => `<div class="saran-stok-angka">${isi.map(([label, nilai]) => `<div><span class="label-ringkasan">${label}</span><strong>${nilai}</strong></div>`).join('')}</div>`;
 const tombolLagi = (sisa, atribut) => (sisa > 0 ? `<button type="button" class="tombol tombol-kecil saran-stok-lagi" ${atribut}>Tampilkan ${sisa.toLocaleString('id-ID')} lagi</button>` : '');
@@ -3436,28 +3542,6 @@ function renderCuciGudang() {
   el.innerHTML = html;
 }
 
-// Dashboard: dua langkah pendek untuk orang tua. Selesai sendiri: stok bertambah / harga turun terbaca saat sinkron.
-function langkahStok() {
-  if (!dataStok || !dataStok.beliLagi || !dataStok.cuciGudang) return [];
-  const daftar = (baris, kanan) => '<ul class="langkah-daftar">' + baris.slice(0, MAKS_PRODUK_LANGKAH_STOK)
-    .map((b) => `<li><span>${escapeHtml(namaRapi(b.nama, 40))}</span><strong>${kanan(b)}</strong></li>`).join('') +
-    (baris.length > MAKS_PRODUK_LANGKAH_STOK ? `<li class="langkah-lagi">+ ${baris.length - MAKS_PRODUK_LANGKAH_STOK} produk lagi</li>` : '') + '</ul>';
-  const hasil = [];
-  const beli = dataStok.beliLagi.beli;
-  if (beli.length) {
-    hasil.push({ warna: 'oranye', judul: 'Beli lagi barang yang hampir habis', isi: daftar(beli, (b) => `beli ${teksPcs(b.pcsBeli)}`) +
-      '<button type="button" class="tombol tombol-kecil tombol-langkah-kedua" data-ke-stok="kartuBeliLagi">Lihat ukuran dan warnanya</button>' +
-      '<small class="langkah-ket">Barang datang ± 1 minggu setelah dipesan. Kalau tidak dibeli sekarang, stoknya habis.</small>' });
-  }
-  const turun = dataStok.cuciGudang.produk.filter((p) => p.status === 'NORMAL' && p.saran !== null && !p.sudahTurun);
-  if (turun.length) {
-    hasil.push({ warna: 'kuning', judul: 'Turunkan harga barang yang tidak laku', isi: daftar(turun, (p) => `jadi ${formatRupiah(p.saran)}`) +
-      '<button type="button" class="tombol tombol-kecil tombol-langkah-kedua" data-ke-stok="kartuCuciGudang">Lihat daftarnya</button>' +
-      '<small class="langkah-ket">Tidak laku 60 hari lebih. Ubah harga semua variannya di Seller Centre. Uangnya bisa dipakai untuk beli barang yang laku.</small>' });
-  }
-  return hasil;
-}
-
 document.getElementById('beliLagiIsi').addEventListener('click', (e) => {
   if (!e.target.closest('[data-lagi-beli]')) return;
   batasBeliLagi += 10;
@@ -3468,15 +3552,6 @@ document.getElementById('cuciGudangIsi').addEventListener('click', (e) => {
   if (saring) { saringCuci = saring.dataset.saringCuci; batasCuciGudang = 20; renderCuciGudang(); return; }
   if (e.target.closest('[data-lagi-cuci]')) { batasCuciGudang += 20; renderCuciGudang(); }
 });
-// Tombol di langkah Dashboard → halaman Stok, langsung ke kartunya.
-document.addEventListener('click', (e) => {
-  const tombol = e.target.closest('[data-ke-stok]');
-  if (!tombol) return;
-  bukaHalaman('halamanStok');
-  const kartu = document.getElementById(tombol.dataset.keStok);
-  if (kartu) kartu.scrollIntoView({ block: 'start' }); // langsung: scroll halus batal saat halaman baru muncul
-});
-
 // ====== Pengaturan: diagnostik + unduh data ======
 async function muatDiagnostik() {
   const el = document.getElementById('isiDiagnostik');
@@ -3498,7 +3573,7 @@ async function muatDiagnostik() {
         ? ok(false, `${d.payPerSale.pesanan.toLocaleString('id-ID')} pesanan kena biaya ini sejak ${tanggalSingkat(d.payPerSale.sejak)} · ${formatRupiahRingkas(d.payPerSale.total)}. Untung toko sudah benar. Hitungan di Analisis Iklan belum memperhitungkannya.`)
         : ok(true, d.payPerSale.dicek ? `Tidak ada (${d.payPerSale.dicek.toLocaleString('id-ID')} pesanan dicek)` : 'Belum ada data dari Shopee')],
       ['Pesanan iklan dibayar', d.tingkatCairTerukur !== null ? `${Math.round(d.tingkatCairTerukur * 100)}% (terukur)` : '-'],
-      // Untung minggu di Dashboard: bagian yang masih perkiraan, dan seberapa sering pesanan gagal setelah 7 hari.
+      // Untung minggu: bagian yang masih perkiraan, dan seberapa sering pesanan gagal setelah 7 hari.
       ['Untung minggu terakhir', d.perkiraanMinggu.bagian !== null
         ? `${tanggalSingkat(d.perkiraanMinggu.dari)} – ${tanggalSingkat(d.perkiraanMinggu.sampai)}: ${Math.round(d.perkiraanMinggu.bagian * 100)}% penghasilan masih perkiraan (belum cair)`
         : '-'],

@@ -27,7 +27,8 @@ const { hitungStokLengkap, ATURAN_STOK } = require('./stokSaran');
 const { susunEkspor } = require('./eksporData');
 const { perkiraanMingguTerakhir, gagalSetelahTujuhHari, cekHargaMultiPcs } = require('./cekData');
 const { buatXlsx } = require('./xlsx');
-const { bacaPetaHpp, kodeVarian } = require('./hppKode');
+const { bacaPetaHpp, kodeVarian, kunciJenis } = require('./hppKode');
+const { namaJenis } = require('./public/kodeVarian');
 const SesiSqlite = require('./sesiSqlite');
 const { hariIniWib, geserHari, tanggalValid, escapeHtml, angkaHpp } = require('./util');
 
@@ -272,42 +273,66 @@ app.delete('/api/hpp/:idProduk', requireLogin, (req, res) => {
   res.json({ ok: true });
 });
 
-// HPP per kode barang di dalam satu listing (hppKode.js). GET juga mengirim kode yang ada di stok
-// sekarang (stok_varian), supaya kode yang belum laku di periode ini tetap bisa diisi.
+// HPP per kode barang / jenis di dalam satu listing (hppKode.js). GET juga mengirim kode yang ada di stok
+// sekarang (stok_varian), dan untuk listing multi jenis daftar semua jenisnya (stok sekarang, terakhir laku),
+// supaya jenis yang belum laku di periode Kalkulator tetap bisa diisi.
 const simpanHppKode = db.prepare(
   `INSERT INTO hpp_kode (id_produk, kode, hpp, updated_at, updated_by) VALUES (?, ?, ?, datetime('now'), ?)
    ON CONFLICT(id_produk, kode) DO UPDATE SET hpp = excluded.hpp, updated_at = excluded.updated_at, updated_by = excluded.updated_by`
 );
-// Kode dari URL/CSV dinormalkan dengan aturan yang sama dengan nama varian; selain itu ditolak.
-const kodeBersih = (teks) => {
-  const k = kodeVarian(teks);
-  return k && k === String(teks || '').trim().toUpperCase() ? k : null;
+// Kunci dari URL/CSV: kode barang ("2190.2") atau nama jenis tanpa kode ("HITAM"), dirapikan dengan aturan
+// yang sama dengan nama varian; teks lain (mis. berisi koma) ditolak.
+const kunciBersih = (teks) => {
+  const rapi = namaJenis(teks);
+  return rapi && kunciJenis(rapi) === rapi && rapi === String(teks || '').trim().toUpperCase().replace(/\s+/g, ' ') ? rapi : null;
 };
 
 app.get('/api/hpp-kode', requireLogin, (req, res) => {
   const kode = db.prepare('SELECT * FROM hpp_kode ORDER BY id_produk, kode').all();
   const stok = {};
+  const stokJenis = new Map(); // `${id}|${kunci}` → pcs di stok sekarang
   for (const v of db.prepare('SELECT id_produk, nama_varian, stok FROM stok_varian').all()) {
+    const kj = kunciJenis(v.nama_varian);
+    if (kj) stokJenis.set(`${v.id_produk}|${kj}`, (stokJenis.get(`${v.id_produk}|${kj}`) || 0) + (v.stok || 0));
     const k = kodeVarian(v.nama_varian);
     if (!k) continue;
     const p = stok[v.id_produk] || (stok[v.id_produk] = {});
     p[k] = (p[k] || 0) + (v.stok || 0);
   }
-  res.json({ kode, stok });
+  const peta = bacaPetaHpp(db);
+  const terakhir = new Map(); // `${id}|${kunci}` → tanggal pesanan terakhir
+  if (peta.multiJenis.size) {
+    const rows = db.prepare(`SELECT i.id_produk, i.nama_model, MAX(o.tanggal_pesanan) AS t FROM api_order_item i
+        JOIN api_order o ON o.order_sn = i.order_sn GROUP BY i.id_produk, i.nama_model
+      UNION ALL SELECT i.id_produk, i.nama_model, MAX(substr(p.waktu_pesanan, 1, 10)) FROM api_pesanan_item i
+        JOIN api_pesanan p ON p.order_sn = i.order_sn GROUP BY i.id_produk, i.nama_model`).all();
+    for (const r of rows) {
+      if (!peta.multi(r.id_produk)) continue;
+      const kk = `${r.id_produk}|${kunciJenis(r.nama_model)}`;
+      if (r.t && r.t > (terakhir.get(kk) || '')) terakhir.set(kk, r.t);
+    }
+  }
+  const jenis = {};
+  for (const id of peta.multiJenis) {
+    jenis[id] = peta.jenis(id).map((j) => ({ ...j, stok: stokJenis.get(`${id}|${j.kunci}`) ?? null, terakhirLaku: terakhir.get(`${id}|${j.kunci}`) || null }));
+  }
+  res.json({ kode, stok, jenis });
 });
 
 app.put('/api/hpp-kode/:idProduk/:kode', requireLogin, (req, res) => {
   const idProduk = String(req.params.idProduk || '').trim();
-  const kode = kodeBersih(req.params.kode);
+  const kode = kunciBersih(req.params.kode);
   const hppNum = Number((req.body || {}).hpp);
   if (!idProduk || !kode) return res.status(400).json({ error: 'ID Produk dan kode wajib diisi.' });
+  // Nama jenis tanpa kode ("HITAM") hanya untuk listing multi jenis; listing biasa memakai HPP produk.
+  if (!kodeVarian(kode) && !bacaPetaHpp(db).multi(idProduk)) return res.status(400).json({ error: 'Kode barang tidak dikenali.' });
   if (!Number.isFinite(hppNum) || hppNum < 0) return res.status(400).json({ error: 'Nilai HPP harus berupa angka dan tidak boleh negatif.' });
   simpanHppKode.run(idProduk, kode, hppNum, req.session.username);
   res.json(db.prepare('SELECT * FROM hpp_kode WHERE id_produk = ? AND kode = ?').get(idProduk, kode));
 });
 
 app.delete('/api/hpp-kode/:idProduk/:kode', requireLogin, (req, res) => {
-  db.prepare('DELETE FROM hpp_kode WHERE id_produk = ? AND kode = ?').run(String(req.params.idProduk || '').trim(), String(req.params.kode || '').trim().toUpperCase());
+  db.prepare('DELETE FROM hpp_kode WHERE id_produk = ? AND kode = ?').run(String(req.params.idProduk || '').trim(), namaJenis(req.params.kode) || '');
   res.json({ ok: true });
 });
 
@@ -373,6 +398,7 @@ app.post('/api/hpp/import-csv', requireLogin, upload.single('file'), (req, res) 
 
   const sudahAda = db.prepare('SELECT 1 FROM product_hpp WHERE id_produk = ?');
   const sudahAdaKode = db.prepare('SELECT 1 FROM hpp_kode WHERE id_produk = ? AND kode = ?');
+  const petaHpp = bacaPetaHpp(db);
   let ditambahkan = 0;
   let diperbarui = 0;
   let dilewati = 0;
@@ -392,8 +418,8 @@ app.post('/api/hpp/import-csv', requireLogin, upload.single('file'), (req, res) 
 
       const kodeMentah = idxKode !== -1 ? String(kolom[idxKode] || '').trim() : '';
       if (kodeMentah) {
-        const kode = kodeBersih(kodeMentah);
-        if (!kode) { dilewati += 1; continue; }
+        const kode = kunciBersih(kodeMentah);
+        if (!kode || (!kodeVarian(kode) && !petaHpp.multi(idProduk))) { dilewati += 1; continue; }
         if (sudahAdaKode.get(idProduk, kode)) diperbarui += 1; else ditambahkan += 1;
         simpanHppKode.run(idProduk, kode, hppNum, req.session.username);
         continue;
@@ -434,7 +460,7 @@ function hitungMargin(items, infoTambahan) {
   const hasil = items.map((item) => {
     const hpp = peta.hppVarian(item.idProduk, item.namaModel);
     const punyaHpp = hpp !== null;
-    item = { ...item, kode: kodeVarian(item.namaModel) };
+    item = { ...item, kode: kodeVarian(item.namaModel), jenis: peta.multi(item.idProduk) ? kunciJenis(item.namaModel) : null };
 
     totalPenghasilan += item.totalPenghasilan;
     if (item.perkiraan) { penghasilanPerkiraan += item.totalPenghasilan; pesananPerkiraan.add(item.noPesanan); }
@@ -456,7 +482,7 @@ function hitungMargin(items, infoTambahan) {
     const hppTotal = punyaHpp ? hpp * item.jumlah : null;
     const untung = punyaHpp ? item.totalPenghasilan - hppTotal : null;
     const marginPersen =
-      punyaHpp && item.totalPenghasilan !== 0 ? (untung / item.totalPenghasilan) * 100 : null;
+      punyaHpp && item.totalPenghasilan > 0 ? (untung / item.totalPenghasilan) * 100 : null; // penghasilan ≤ 0: tanda % terbalik
 
     if (punyaHpp) {
       totalHpp += hppTotal;
@@ -482,7 +508,7 @@ function hitungMargin(items, infoTambahan) {
     totalUntung,
     // Untung ÷ pendapatan dari produk yang SUDAH ada HPP-nya saja: produk tanpa HPP tidak punya
     // untung yang diketahui, jadi pendapatannya juga tidak ikut penyebut (dulu ikut → margin terbaca rendah).
-    marginRataRataPersen: penghasilanDenganHpp !== 0 ? (totalUntung / penghasilanDenganHpp) * 100 : null,
+    marginRataRataPersen: penghasilanDenganHpp > 0 ? (totalUntung / penghasilanDenganHpp) * 100 : null,
     penghasilanDenganHpp,
     jumlahBelumAdaHpp: produkBelumAdaHpp.size,
     jumlahDikembalikan: pesananDikembalikan.size,
@@ -791,9 +817,39 @@ if (process.env.SINKRON_OTOMATIS !== 'off') {
 // ---------- Rute Analisis Iklan ----------
 // Ambil semua HPP tersimpan dalam bentuk Map<idProduk, { hpp, namaProduk }> untuk digabung
 // dengan data iklan. Nama produk dari tabel HPP lebih rapi daripada "Nama Iklan" Shopee.
+// Listing multi jenis: HPP produk tidak dipakai; yang dipakai rata-rata HPP jenis menurut pcs terjual
+// (semua pesanan tersimpan), hanya kalau semua jenis yang pernah terjual sudah diisi (tanpa penjualan:
+// semua jenis terisi → rata-rata biasa). Halaman mengirim rata-rata dari penjualan periodenya sendiri
+// (produkIncome.hpp), yang lebih diutamakan (analisisIklan.js).
 function petaHppUntukIklan() {
+  const peta = bacaPetaHpp(db);
   const rows = db.prepare('SELECT id_produk, nama_produk, hpp FROM product_hpp WHERE hpp IS NOT NULL').all();
-  return new Map(rows.map((r) => [r.id_produk, { hpp: r.hpp, namaProduk: r.nama_produk || '' }]));
+  const hasil = new Map(rows.map((r) => [r.id_produk, { hpp: peta.multi(r.id_produk) ? null : r.hpp, namaProduk: r.nama_produk || '' }]));
+  if (!peta.multiJenis.size) return hasil;
+  const pcs = new Map(); // id → Map(kunci → pcs)
+  for (const r of db.prepare('SELECT id_produk, nama_model, SUM(jumlah) AS n FROM api_order_item GROUP BY id_produk, nama_model').all()) {
+    if (!peta.multi(r.id_produk)) continue;
+    const k = kunciJenis(r.nama_model);
+    if (!k) continue;
+    if (!pcs.has(r.id_produk)) pcs.set(r.id_produk, new Map());
+    pcs.get(r.id_produk).set(k, (pcs.get(r.id_produk).get(k) || 0) + (r.n || 0));
+  }
+  for (const id of peta.multiJenis) {
+    const jenis = peta.jenis(id);
+    const hpp = new Map(jenis.map((j) => [j.kunci, j.hpp]));
+    const laku = [...(pcs.get(id) || new Map())].filter(([, n]) => n > 0);
+    let rata = null;
+    if (laku.length) {
+      if (laku.every(([k]) => hpp.get(k) !== null && hpp.get(k) !== undefined)) {
+        const n = laku.reduce((t, [, x]) => t + x, 0);
+        rata = laku.reduce((t, [k, x]) => t + hpp.get(k) * x, 0) / n;
+      }
+    } else if (jenis.length && jenis.every((j) => j.hpp !== null)) {
+      rata = jenis.reduce((t, j) => t + j.hpp, 0) / jenis.length;
+    }
+    hasil.set(id, { hpp: rata, namaProduk: (hasil.get(id) || {}).namaProduk || '' });
+  }
+  return hasil;
 }
 
 // Rasio pencairan dikirim klien dari file Income yang sedang diunggah di sesi itu

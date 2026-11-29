@@ -1129,8 +1129,8 @@ function penjualanPerProduk(sumber = dataHasilUpload) {
     t.pcs += it.jumlah || 1;
     const kode = jenisMulti(it.idProduk) ? KodeVarian.kunciJenis(it.namaModel) : KodeVarian.kodeVarian(it.namaModel);
     if (kode) {
-      const k = t.perKode.get(kode) || { pcs: 0, hargaProduk: 0 };
-      k.pcs += it.jumlah || 1; k.hargaProduk += it.hargaProduk || 0;
+      const k = t.perKode.get(kode) || { pcs: 0, hargaProduk: 0, penghasilan: 0 };
+      k.pcs += it.jumlah || 1; k.hargaProduk += it.hargaProduk || 0; k.penghasilan += it.totalPenghasilan || 0;
       t.perKode.set(kode, k);
     }
     t.penghasilan += it.totalPenghasilan || 0;
@@ -1250,7 +1250,7 @@ function renderTabelHpp() {
           <td class="kolom-nama" data-label="Nama Produk" title="${escapeHtml(r.nama_produk || '')}">${r.nama_produk ? escapeHtml(potongNama(r.nama_produk)) : '-'}${kode ? kode.tombol : ''}</td>
           <td class="kolom-angka kolom-terjual" data-label="Terjual (periode ini)">${
             r.terjualPcs
-              ? `<span title="${escapeHtml(formatRupiah(r.terjualRp))}">${r.terjualPcs} pcs &middot; ${formatRupiahRingkas(r.terjualRp)}</span>`
+              ? `<span title="Total diterima ${escapeHtml(formatRupiah(r.terjualRp))}">${teksTerjualDiterima(r.terjualPcs, r.terjualRp)}</span>`
               : '<span class="teks-redup">-</span>'
           }</td>
           <td class="kolom-hpp kolom-angka" data-label="Harga Modal (HPP)">${kode ? `<span class="hpp-per-kode-ket">${r.multi ? 'Diisi per jenis' : 'Diisi per kode'}</span>` : selHpp}</td>
@@ -1319,9 +1319,9 @@ function renderTabelHpp() {
 function kodeUntukProduk(idProduk) {
   const peta = new Map();
   const multi = jenisMulti(idProduk);
-  const ambil = (kode) => peta.get(kode) || peta.set(kode, { kode, pcs: 0, hargaProduk: 0, stok: null, hpp: null, aktif: true, tanpaKode: false }).get(kode);
+  const ambil = (kode) => peta.get(kode) || peta.set(kode, { kode, pcs: 0, hargaProduk: 0, penghasilan: 0, stok: null, hpp: null, aktif: true, tanpaKode: false }).get(kode);
   const jual = penjualanPerProduk().get(idProduk);
-  for (const [kode, k] of (jual && jual.perKode) || []) Object.assign(ambil(kode), { pcs: k.pcs, hargaProduk: k.hargaProduk });
+  for (const [kode, k] of (jual && jual.perKode) || []) Object.assign(ambil(kode), { pcs: k.pcs, hargaProduk: k.hargaProduk, penghasilan: k.penghasilan });
   if (multi) {
     for (const j of multi) {
       const k = ambil(j.kunci);
@@ -1333,6 +1333,10 @@ function kodeUntukProduk(idProduk) {
   for (const r of hppKode.kode) if (r.id_produk === idProduk) ambil(r.kode).hpp = r.hpp;
   return [...peta.values()].sort((a, b) => (b.aktif - a.aktif) || b.pcs - a.pcs || (b.stok || 0) - (a.stok || 0) || a.kode.localeCompare(b.kode));
 }
+
+// Satu format harga di tab HPP (tabel & kartu kode): uang yang diterima toko per pcs, sesudah potongan Shopee
+// (penghasilan; baris yang dananya belum cair = perkiraan). Bukan harga yang dibayar pembeli.
+const teksTerjualDiterima = (pcs, penghasilan) => `${pcs} terjual · diterima ${rupiahPendek(penghasilan / pcs)}/pcs`;
 
 const kodeTerbuka = new Set(); // panel "HPP per kode" yang terbuka, tetap terbuka saat tabel digambar ulang
 
@@ -1357,7 +1361,7 @@ function panelHppKode(r) {
     `<span>${multi ? 'Isi HPP per jenis' : 'Isi HPP per kode'}</span><span class="jumlah-kode" data-jumlah-kode>${teksJumlahKode(diisi, wajib.length, multi ? 'jenis' : 'kode')}</span></button>`;
   const kartu = daftar.map((k) => {
     const lama = multi && !wajib.includes(k);
-    const info = [k.pcs ? `${k.pcs} terjual` : 'belum terjual', k.pcs ? `harga ${rupiahPendek(k.hargaProduk / k.pcs)}` : '',
+    const info = [k.pcs ? teksTerjualDiterima(k.pcs, k.penghasilan) : 'belum terjual',
       k.stok !== null ? `stok ${k.stok}` : '', k.tanpaKode ? 'tanpa kode' : '', lama ? 'tidak dijual lagi' : ''].filter(Boolean).join(' · ');
     const placeholder = multi || r.hpp === null ? 'Isi HPP' : 'Ikut Lainnya';
     return `<label class="kartu-kode${k.hpp !== null ? ' terisi' : ''}${lama ? ' kartu-lama' : ''}">` +
